@@ -17,6 +17,7 @@
 
     <!-- 首页无线卡片 -->
     <string name="wireless_network_line">无线方式：车机开热点。手机连上来时，车机原来连着的 WiFi 会断开。</string>
+    <string name="wireless_network_line_car">无线方式：车机自带热点。连接前要先在车机设置里把热点打开。</string>
     <string name="wireless_hint_negotiating_hotspot">认证成功，车机正在开热点，和手机商量 WiFi…</string>
     <string name="wireless_hint_sending_hotspot">车机热点已打开，正在把热点信息发给手机…</string>
     <string name="wireless_hint_waiting_join_hotspot">等手机连上车机热点…（手机开着热点的话会被关掉）</string>

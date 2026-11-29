@@ -92,6 +92,8 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         settings = AppSettings(this)
+        // 深浅色：设置里存着的那套（默认深色），页面重画时才读 Palette。
+        io.github.gcbond.openhc.ui.Palette.dark = settings.darkTheme
         identity = IdentityLoader.load(this)
         wirelessStart = WirelessStartFlow(this) { wireless }
 
@@ -189,6 +191,7 @@ class MainActivity : Activity() {
                 },
                 onOpenSettings = ::openSettings,
                 onOpenAppSettings = { wirelessStart.openAppSettings() },
+                onOpenWriteSettings = { wirelessStart.openWriteSettings() },
                 onEnableBluetooth = { wirelessStart.requestEnableBluetooth() },
                 onResetTrustStore = { wireless.resetTrustStoreAndStart() },
             ),
@@ -200,8 +203,15 @@ class MainActivity : Activity() {
                 }
             },
             onOpenSettings = ::openSettings,
+            onToggleTheme = ::applyTheme,
         )
         setContent(view)
+    }
+
+    /** 顶上太阳 / 月亮切换：设置里记下来，重画当前页（配色是 `get()` 属性，重画时才读）。 */
+    private fun applyTheme(dark: Boolean) {
+        settings.darkTheme = dark
+        renderCurrent()
     }
 
     /** 打开设置页：先记下「下次连接才生效」各项此刻的值，回来时对比。 */
@@ -308,6 +318,7 @@ class MainActivity : Activity() {
                 screen = Screen.HOME
                 renderCurrent()
             },
+            onToggleTheme = ::applyTheme,
         )
         setContent(view)
     }

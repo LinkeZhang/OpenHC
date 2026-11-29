@@ -63,12 +63,31 @@ import java.util.Date
  * 顶栏「设置」+ 生效说明 + 「返回」；宽屏两列（左：画面、方向盘按键；右：连接方式、启动、声音、诊断），窄屏一列。
  * 每次 [render] 重建整页 —— 设置项都是即时生效的，重建最简单可靠。
  */
+/** 内容宽到这个值才在左边排分类目录（和 main 的 RAIL_MIN 一致）。 */
+private const val RAIL_MIN = 700f
+
+/** 设置的分类：左边目录的一项，对应一类设置。 */
+private enum class SettingsCategory(val label: Int, val glyph: String) {
+    PICTURE(R.string.settings_group_picture, Glyphs.Monitor),
+    CONNECTION(R.string.settings_group_connection, Glyphs.Wifi),
+    STARTUP(R.string.settings_boot_title, Glyphs.Power),
+    AUDIO(R.string.settings_audio, Glyphs.Speaker),
+    KEYS(R.string.settings_media_keys, Glyphs.Wheel),
+    DIAGNOSTICS(R.string.settings_group_diagnostic, Glyphs.Document),
+}
+
 internal class SettingsView(context: Context) : ScrollView(context) {
 
     private val root = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
     private var onBackAction: () -> Unit = {}
     private var renderFn: (() -> Unit)? = null
     private var pendingLePairing = false
+
+    /** 宽屏目录里选中的那一类（页面重建时保留，不跟着 render 重置）。 */
+    private var selectedCategory = SettingsCategory.PICTURE
+
+    /** 现在是不是「左边有目录」的排法：有目录时组名不重复写（目录已经写了分类名）。 */
+    private var railMode = false
 
     /** 「让车机连这台手机」点了以后回调给 Activity：车机主动拨这台手机。 */
     private var reconnectPhoneAction: (String) -> Unit = {}
@@ -85,56 +104,68 @@ internal class SettingsView(context: Context) : ScrollView(context) {
         onReadCandidates: () -> List<BluetoothAddressCandidate>,
         onBack: () -> Unit,
         onReconnectPhone: (String) -> Unit = {},
+        onToggleTheme: (Boolean) -> Unit = {},
     ) {
         onBackAction = onBack
         reconnectPhoneAction = onReconnectPhone
-        val wide = resources.displayMetrics.widthPixels >= context.dp(760f)
-        val compact = resources.displayMetrics.heightPixels < context.dp(Dimens.CompactHeight)
-        val side = context.dp(if (resources.displayMetrics.widthPixels >= context.dp(Dimens.WIDE_PAGE_MIN)) Dimens.PageSide else Dimens.PageSideNarrow)
+        val widthDp = resources.displayMetrics.widthPixels / resources.displayMetrics.density
+        val heightDp = resources.displayMetrics.heightPixels / resources.displayMetrics.density
+        compactPage = heightDp < Dimens.CompactHeight
+        val compact = compactPage
+        val side = context.dp(if (widthDp >= Dimens.WIDE_PAGE_MIN) Dimens.PageSide else Dimens.PageSideNarrow)
+        // 内容够宽才在左边排分类目录（和 main 的 RAIL_MIN 一致）。
+        val rail = widthDp - 2 * (if (widthDp >= Dimens.WIDE_PAGE_MIN) Dimens.PageSide else Dimens.PageSideNarrow) >= RAIL_MIN
+        railMode = rail
 
         // 重画用同一个入口：设置项改完调 rebuild() 刷新界面。
         val rebuild = {
-            render(settings, systemBluetoothAddress, onReadCandidates, onBack, onReconnectPhone)
+            render(settings, systemBluetoothAddress, onReadCandidates, onBack, onReconnectPhone, onToggleTheme)
         }
         renderFn = rebuild
 
         root.removeAllViews()
+        setBackgroundColor(Palette.Background)
         root.setPadding(side, 0, side, 0)
-        root.addView(topBar())
+        root.addView(
+            topBar(rail, onToggleTheme),
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = context.dp(if (compact) 10f else 18f)
+            },
+        )
 
-        val left = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-        }
-        left.addView(pictureGroup(settings, rebuild, compact))
-        left.addView(spacer(if (compact) 12 else 20))
-        left.addView(mediaKeyGroup(rebuild))
-
-        val right = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-        }
-        right.addView(connectionGroup(settings, systemBluetoothAddress, onReadCandidates, rebuild, compact))
-        right.addView(spacer(if (compact) 12 else 20))
-        right.addView(bootGroup(settings, rebuild, compact))
-        right.addView(spacer(if (compact) 12 else 20))
-        right.addView(audioGroup(rebuild, compact))
-        right.addView(spacer(if (compact) 12 else 20))
-        right.addView(diagnosticGroup())
-
-        if (wide) {
-            val columns = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
-            columns.addView(left, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            columns.addView(spacer(16, horizontal = true))
-            columns.addView(right, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            root.addView(columns)
-        } else {
-            root.addView(left)
-            root.addView(spacer(12))
-            root.addView(right)
+        if (rail) {
+            // 宽屏：左边分类目录，右边只显示选中的那一类。
+            root.addView(
+                railLayout(settings, systemBluetoothAddress, onReadCandidates, rebuild, compact),
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = context.dp(if (compact) 12f else 20f)
+                },
+            )
+            return
         }
 
-        root.addView(footer(compact), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            topMargin = context.dp(12f)
+        // 窄屏：不排目录，各组从上到下排一列。
+        root.addView(
+            context.textView(context.getString(R.string.settings_apply_hint), sizeSp = UiType.footer(compact), color = Palette.Muted),
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = context.dp(8f)
+            },
+        )
+        val column = context.column()
+        SettingsCategory.entries.forEachIndexed { index, category ->
+            column.addView(
+                categoryContent(category, settings, systemBluetoothAddress, onReadCandidates, rebuild, compact),
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    if (index > 0) topMargin = context.dp(if (compact) 12f else 20f)
+                },
+            )
+        }
+        column.addView(footer(compact), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = context.dp(20f)
             bottomMargin = context.dp(16f)
+        })
+        root.addView(column, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = context.dp(12f)
         })
     }
 
@@ -142,20 +173,113 @@ internal class SettingsView(context: Context) : ScrollView(context) {
         renderFn?.invoke()
     }
 
-    private fun topBar(): View {
-        val row = LinearLayout(context).apply {
+    /**
+     * 宽屏：左边分类目录（画面、连接方式、启动、声音、方向盘按键、诊断），右边只显示选中的那一类。
+     * 目录单独滚动，内容单独滚动（各自一个 ScrollView），车机屏幕矮时也能一屏看到。
+     */
+    private fun railLayout(
+        settings: AppSettings,
+        systemBluetoothAddress: String?,
+        onReadCandidates: () -> List<BluetoothAddressCandidate>,
+        rebuild: () -> Unit,
+        compact: Boolean,
+    ): View {
+        val row = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
+        val nav = context.column().apply {
+            setPadding(0, 0, context.dp(if (compact) 16f else 24f), 0)
+        }
+        SettingsCategory.entries.forEach { category ->
+            nav.addView(navItem(category, category == selectedCategory, compact), LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = context.dp(4f) })
+        }
+        row.addView(
+            ScrollView(context).apply { addView(nav) },
+            LinearLayout.LayoutParams(context.dp(if (compact) 180f else 220f), ViewGroup.LayoutParams.WRAP_CONTENT),
+        )
+
+        val content = context.column()
+        content.addView(categoryContent(selectedCategory, settings, systemBluetoothAddress, onReadCandidates, rebuild, compact))
+        content.addView(footer(compact), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = context.dp(20f)
+            bottomMargin = context.dp(16f)
+        })
+        row.addView(
+            ScrollView(context).apply { addView(content) },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
+        )
+        return row
+    }
+
+    /** 目录里的一项：图标和名称，选中的那项底色高亮。 */
+    private fun navItem(category: SettingsCategory, selected: Boolean, compact: Boolean): LinearLayout {
+        val item = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            background = context.roundedBackground(if (selected) Palette.NavSelected else 0x00000000, 14f)
+            val v = context.dp(if (compact) 12f else 15f)
+            setPadding(context.dp(16f), v, context.dp(16f), v)
+            isClickable = true
+            isFocusable = true
+            setOnClickListener {
+                selectedCategory = category
+                rebuild()
+            }
         }
-        row.addView(pageTitle(context, context.getString(R.string.settings_title)))
-        row.addView(
-            context.textView(context.getString(R.string.settings_apply_hint), sizeSp = 12f, color = Palette.Muted),
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                leftMargin = context.dp(16f)
-            },
+        item.addView(
+            IconView(context, category.glyph, if (selected) Palette.Accent else Palette.Muted, context.dp(22f)),
+            LinearLayout.LayoutParams(context.dp(22f), context.dp(22f)).apply { rightMargin = context.dp(12f) },
         )
-        row.addView(topBarButton(context, context.getString(R.string.action_back)) { onBackAction() })
-        return row
+        item.addView(
+            context.textView(
+                context.getString(category.label),
+                sizeSp = UiType.nav(compact),
+                color = if (selected) Palette.NavSelectedText else Palette.Text2,
+                bold = selected,
+            ).apply { maxLines = 1 },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
+        )
+        return item
+    }
+
+    /** 一类设置的内容（和 main 的 CategoryContent 一一对应）。 */
+    private fun categoryContent(
+        category: SettingsCategory,
+        settings: AppSettings,
+        systemBluetoothAddress: String?,
+        onReadCandidates: () -> List<BluetoothAddressCandidate>,
+        rebuild: () -> Unit,
+        compact: Boolean,
+    ): View = when (category) {
+        SettingsCategory.PICTURE -> pictureGroup(settings, rebuild, compact)
+        SettingsCategory.CONNECTION -> connectionGroup(settings, systemBluetoothAddress, onReadCandidates, rebuild, compact)
+        SettingsCategory.STARTUP -> bootGroup(settings, rebuild, compact)
+        SettingsCategory.AUDIO -> audioGroup(rebuild, compact)
+        SettingsCategory.KEYS -> mediaKeyGroup(rebuild)
+        SettingsCategory.DIAGNOSTICS -> diagnosticGroup()
+    }
+
+    /**
+     * 顶栏：左边「返回」和「设置」，正中深浅色切换，右边一句生效说明（窄屏放到顶栏下面）。
+     */
+    private fun topBar(showHint: Boolean, onToggleTheme: (Boolean) -> Unit): View {
+        val back = topBarButton(context, context.getString(R.string.action_back), glyph = Glyphs.Back, onClick = { onBackAction() })
+        val title = pageTitle(context, context.getString(R.string.settings_title))
+        val hint = context.textView(context.getString(R.string.settings_apply_hint), sizeSp = UiType.footer(compactPage), color = Palette.Muted).apply {
+            gravity = Gravity.RIGHT
+            maxLines = 2
+        }
+        return topBar(
+            context,
+            start = listOf(back, title),
+            end = if (showHint) listOf(hint) else emptyList(),
+            onToggleTheme = onToggleTheme,
+        ).apply {
+            // 左边「返回」和标题之间留 16dp。
+            ((getChildAt(0) as? LinearLayout)?.getChildAt(1))?.let { t ->
+                (t.layoutParams as? LinearLayout.LayoutParams)?.leftMargin = context.dp(16f)
+            }
+        }
     }
 
     private fun spacer(heightDp: Int, horizontal: Boolean = false): View = View(context).apply {
@@ -229,7 +353,7 @@ internal class SettingsView(context: Context) : ScrollView(context) {
             rebuild()
         }
 
-        return settingsGroup(context, context.getString(R.string.settings_group_picture), rows)
+        return settingsGroup(context, context.getString(R.string.settings_group_picture), showTitle = !railMode, rows = rows)
     }
 
     private fun clarityShort(clarity: VideoClarity): Int = when (clarity) {
@@ -281,7 +405,7 @@ internal class SettingsView(context: Context) : ScrollView(context) {
             prefs.enabled = it
             rebuild()
         }
-        return settingsGroup(context, context.getString(R.string.settings_media_keys), listOf(row))
+        return settingsGroup(context, context.getString(R.string.settings_media_keys), showTitle = !railMode, rows = listOf(row))
     }
 
     // ---------- 连接方式 ----------
@@ -350,7 +474,7 @@ internal class SettingsView(context: Context) : ScrollView(context) {
         // 用「车机自带热点」。
         rows += carHotspotRow(wirelessPrefs, rebuild)
 
-        return settingsGroup(context, context.getString(R.string.settings_group_connection), rows)
+        return settingsGroup(context, context.getString(R.string.settings_group_connection), showTitle = !railMode, rows = rows)
     }
 
     /**
@@ -724,7 +848,7 @@ internal class SettingsView(context: Context) : ScrollView(context) {
             rows += rowDescription(context, lastBootText(record))
         }
 
-        return settingsGroup(context, context.getString(R.string.settings_boot_title), rows)
+        return settingsGroup(context, context.getString(R.string.settings_boot_title), showTitle = !railMode, rows = rows)
     }
 
     private fun lastBootText(record: BootRecord): String {
@@ -831,7 +955,7 @@ internal class SettingsView(context: Context) : ScrollView(context) {
             }
         }
 
-        return settingsGroup(context, context.getString(R.string.settings_audio), rows)
+        return settingsGroup(context, context.getString(R.string.settings_audio), showTitle = !railMode, rows = rows)
     }
 
     private fun fallbackText(record: PcmPhoneRecord): String {
@@ -978,7 +1102,8 @@ internal class SettingsView(context: Context) : ScrollView(context) {
         return settingsGroup(
             context,
             context.getString(R.string.settings_group_diagnostic),
-            listOf(view, export, saveAs, share, bluetooth, clear),
+            showTitle = !railMode,
+            rows = listOf(view, export, saveAs, share, bluetooth, clear),
         )
     }
 

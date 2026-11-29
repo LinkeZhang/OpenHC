@@ -114,7 +114,9 @@
 
     <!-- 设置 -->
     <string name="settings_title">设置</string>
-    <string name="settings_apply_hint">修改在下次连接时生效。</string>
+    <string name="theme_light">浅色</string>
+    <string name="theme_dark">深色</string>
+    <string name="settings_apply_hint">大部分改动下次连接时生效</string>
     <string name="settings_fps">画面流畅度（帧率）</string>
     <string name="settings_fps_auto">自动：按屏幕刷新率（%1$d fps）</string>
     <string name="settings_fps_fixed">%1$d 帧</string>

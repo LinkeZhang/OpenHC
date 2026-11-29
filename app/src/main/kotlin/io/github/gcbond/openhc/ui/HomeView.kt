@@ -15,6 +15,8 @@ import io.github.gcbond.openhc.connection.Notice
 import io.github.gcbond.openhc.connection.Phase
 import io.github.gcbond.openhc.connection.Step
 import io.github.gcbond.openhc.settings.WirelessPreferences
+import io.github.gcbond.openhc.wireless.AutoHold
+import io.github.gcbond.openhc.wireless.WirelessNotice
 import io.github.gcbond.openhc.wireless.WirelessPhase
 import io.github.gcbond.openhc.wireless.WirelessUiState
 
@@ -29,13 +31,15 @@ internal class HomeActions(
     val phonePlugged: () -> Boolean = { false },
 )
 
-/** 首页左栏「无线连接」上的操作。 */
+/** 首页「连接手机」卡片上的无线操作。 */
 internal class WirelessActions(
     val onStart: () -> Unit,
     val onStop: () -> Unit,
     val onShowProjection: () -> Unit,
     val onOpenSettings: () -> Unit,
     val onOpenAppSettings: () -> Unit,
+    /** 去系统里的「修改系统设置」页（安卓 6～7 用旧接口开热点时）。 */
+    val onOpenWriteSettings: () -> Unit = {},
     val onEnableBluetooth: () -> Unit,
     val onResetTrustStore: () -> Unit,
 )
@@ -44,10 +48,15 @@ internal class WirelessActions(
 private const val QR_EXTRA_QUIET = 0.04f
 
 /**
- * 首页：左上应用名、右上「设置」；左栏无线（二维码、连接码），右栏有线（状态、提示、配对时的连接码）。
+ * 首页：顶栏左边「设置」、正中深浅色切换、右边应用标记和名称；下面一张「连接手机」卡片，页脚是当前模式和版本。
+ * 缺身份参数时卡片上面一条提示。
  *
- * android4-support 分支：改成普通 View 树。宽屏（[Dimens.WIDE_PAGE_MIN] 以上）排两栏，窄屏排一列整页滚动。
- * 每次状态变化都由 [HomeView.render] 重画整页 —— 状态是小对象、页面也不复杂，重建比做增量更新省事且不易出错。
+ * 卡片不分有线、无线：空闲时写两种连法（点「开始连接」扫码、插数据线），按钮是「开始连接」（走无线扫码）；
+ * 插线由 MainActivity 直接开始有线（插线优先）。开着「只用数据线连接」时不扫码、没有按钮，插上就连。
+ * 有线在进行时卡片显示有线的状态，无线在进行时显示无线的（等扫码时是二维码）。窄屏整页滚动。
+ *
+ * android4-support 分支：main 的 Compose 版本照搬成普通 View 树，每次状态变化重画整页。
+ * 本分支没有 WiFi Direct（5 GHz 直连）的后端，扫码卡片右上角不放「热点 / 直连」切换。
  */
 internal class HomeView(context: Context) : ScrollView(context) {
 
@@ -67,62 +76,59 @@ internal class HomeView(context: Context) : ScrollView(context) {
         wirelessActions: WirelessActions,
         onShowProjection: () -> Unit,
         onOpenSettings: () -> Unit,
+        onToggleTheme: (Boolean) -> Unit = {},
     ) {
         val prefs = WirelessPreferences(context)
         val identityLoaded = identity is IdentityLoader.Result.Loaded
         // 设置是在设置页里改的，回到首页时重新读，拿到的都是新值。
-        val wirelessOff = prefs.wiredOnly && !wireless.active
-        val wide = resources.displayMetrics.widthPixels >= context.dp(Dimens.WIDE_PAGE_MIN)
-        val compact = resources.displayMetrics.heightPixels < context.dp(Dimens.CompactHeight)
-        val side = context.dp(if (wide) Dimens.PageSide else Dimens.PageSideNarrow)
+        val wiredOnly = prefs.wiredOnly
+        val carHotspot = prefs.carHotspot
+        val widthDp = resources.displayMetrics.widthPixels / resources.displayMetrics.density
+        val heightDp = resources.displayMetrics.heightPixels / resources.displayMetrics.density
+        compactPage = heightDp < Dimens.CompactHeight
+        val compact = compactPage
+        val side = context.dp(if (widthDp >= Dimens.WIDE_PAGE_MIN) Dimens.PageSide else Dimens.PageSideNarrow)
+        val wiredState = wired.withoutIdentityNotice()
 
         root.removeAllViews()
+        setBackgroundColor(Palette.Background)
         root.setPadding(side, 0, side, 0)
 
-        root.addView(topBar(onOpenSettings))
+        root.addView(
+            topBar(
+                context,
+                start = listOf(
+                    topBarButton(context, context.getString(R.string.action_settings), glyph = Glyphs.Gear, onClick = onOpenSettings),
+                ),
+                end = listOf(
+                    appMark(context),
+                    pageTitle(context, context.getString(R.string.app_name)),
+                ),
+                onToggleTheme = onToggleTheme,
+            ),
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = context.dp(if (compact) 10f else 18f)
+            },
+        )
         identityNotice(identity)?.let { root.addView(it) }
-
-        val wirelessCard = wirelessCard(wireless, identityLoaded, wirelessOff, wirelessActions, compact)
-        val wiredCard = wiredCard(wired, identityLoaded, actions, onShowProjection, compact)
-
-        if (wide) {
-            val columns = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
-            columns.addView(
-                wirelessCard,
-                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.6f),
-            )
-            columns.addView(View(context), LinearLayout.LayoutParams(context.dp(24f), 1))
-            columns.addView(
-                wiredCard,
-                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
-            )
-            root.addView(columns, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = context.dp(8f)
-            })
-        } else {
-            root.addView(wirelessCard, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = context.dp(8f)
-            })
-            root.addView(wiredCard, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = context.dp(12f)
+        homeBanners(wiredState, wireless, wiredOnly, wirelessActions)?.let {
+            root.addView(it, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = context.dp(if (compact) 12f else 20f)
             })
         }
-
-        root.addView(footer(prefs, compact), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            topMargin = context.dp(12f)
-            bottomMargin = context.dp(16f)
-        })
-    }
-
-    /** 顶栏：左边应用名，右上「设置」。 */
-    private fun topBar(onOpenSettings: () -> Unit): View {
-        val row = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        row.addView(pageTitle(context, context.getString(R.string.app_name)), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        row.addView(topBarButton(context, context.getString(R.string.action_settings), onOpenSettings))
-        return row
+        root.addView(
+            connectCard(wiredState, wireless, identityLoaded, wiredOnly, carHotspot, actions, wirelessActions, onShowProjection),
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = context.dp(if (compact) 12f else 20f)
+                bottomMargin = context.dp(if (compact) 8f else 12f)
+            },
+        )
+        root.addView(
+            footer(prefs),
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = context.dp(if (compact) 8f else 14f)
+            },
+        )
     }
 
     /** 缺连接参数时的提示卡片：醒目的提醒色底，正常时不显示。 */
@@ -133,63 +139,260 @@ internal class HomeView(context: Context) : ScrollView(context) {
             is IdentityLoader.Result.Loaded -> return null
         }
         val inner = context.column()
-        inner.addView(context.textView(context.getString(R.string.home_identity_title), sizeSp = 16f, color = Palette.Warn, bold = true))
         inner.addView(
-            context.textView(text, sizeSp = 13f, color = Palette.Text).apply {
+            context.textView(context.getString(R.string.home_identity_title), sizeSp = UiType.status, color = Palette.Warn, bold = true),
+        )
+        inner.addView(
+            context.textView(text, sizeSp = UiType.hint, color = Palette.Text).apply {
                 setPadding(0, context.dp(4f), 0, 0)
             },
         )
         return LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            background = context.roundedBackground(0x29FFB74D, 10f)
-            setPadding(context.dp(12f), context.dp(10f), context.dp(12f), context.dp(10f))
+            background = context.roundedBackground(Palette.WarnBackground, 14f, Palette.WarnBorder)
+            setPadding(context.dp(16f), context.dp(10f), context.dp(16f), context.dp(10f))
             addView(inner)
-        }.also {
-            it.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = context.dp(8f)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = context.dp(if (compactPage) 12f else 20f)
             }
         }
     }
 
-    /** 左栏「无线连接」。 */
-    private fun wirelessCard(
-        state: WirelessUiState,
-        identityLoaded: Boolean,
-        wirelessOff: Boolean,
+    /**
+     * 空闲时要车主注意的事，放在卡片上方的琥珀色提示条里：上次连接为什么结束、为什么开始不了、自动连接缺什么
+     * （缺的能直接去处理时带一个按钮）。连接进行中这些写在卡片里。
+     */
+    private fun homeBanners(
+        wired: ConnectionUiState,
+        wireless: WirelessUiState,
+        wiredOnly: Boolean,
         actions: WirelessActions,
-        compact: Boolean,
-    ): View {
-        val qr = state.qrCode.takeIf { state.phase == WirelessPhase.WAITING_FOR_SCAN }
-        val problem = !wirelessOff && state.notice != null
-        val status = if (wirelessOff) context.getString(R.string.home_wireless_off_title) else wirelessPhaseTitle(context, state)
+    ): View? {
+        if (wired.phase != Phase.IDLE || wireless.phase != WirelessPhase.IDLE) return null
+        val wiredNotice = wired.notice?.let { noticeText(context, it) }
+        val wirelessNotice = wireless.notice?.takeUnless { wiredOnly || it == WirelessNotice.WiredOnly }
+            ?.let { wirelessNoticeText(context, it) }
+        // 缺身份参数由上面的身份提示卡片说，不重复。
+        val hold = wireless.autoHold?.takeIf { !wiredOnly && it.needsAction() && it != AutoHold.IDENTITY_MISSING }
+        val holdText = hold?.let { wirelessAutoHoldText(context, it) }
+        if (wiredNotice == null && wirelessNotice == null && holdText == null) return null
+        val column = context.column()
+        fun banner(text: String, action: String? = null, onAction: (() -> Unit)? = null) {
+            column.addView(warnBanner(text, action, onAction), LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { if (column.childCount > 0) topMargin = context.dp(8f) })
+        }
+        wiredNotice?.let { banner(it) }
+        wirelessNotice?.let { banner(it) }
+        if (hold != null && holdText != null) {
+            val action: Pair<String?, (() -> Unit)?> = when (hold) {
+                AutoHold.OVERLAY_MISSING, AutoHold.UI_NOT_SHOWN, AutoHold.BLUETOOTH_ADDRESS_MISSING ->
+                    context.getString(R.string.home_banner_open_settings) to actions.onOpenSettings
+                AutoHold.BLUETOOTH_OFF -> context.getString(R.string.wireless_action_enable_bt) to actions.onEnableBluetooth
+                AutoHold.PERMISSIONS_MISSING -> context.getString(R.string.wireless_action_grant) to actions.onStart
+                else -> null to null
+            }
+            banner(holdText, action.first, action.second)
+        }
+        return column
+    }
 
-        val inner = context.column()
-        inner.addView(
-            context.textView(
-                context.getString(R.string.home_wireless_header, status),
-                sizeSp = if (compact) 12f else 14f,
-                color = if (problem) Palette.Warn else Palette.Muted,
-            ),
+    /** 琥珀色细框的一条：左边提醒图标，右边可以带一个按钮。 */
+    private fun warnBanner(text: String, action: String?, onAction: (() -> Unit)?): LinearLayout {
+        val row = context.row().apply {
+            background = context.roundedBackground(Palette.WarnBackground, 14f, Palette.WarnBorder)
+            setPadding(context.dp(16f), context.dp(if (compactPage) 8f else 10f), context.dp(16f), context.dp(if (compactPage) 8f else 10f))
+        }
+        row.addView(
+            IconView(context, Glyphs.Alert, Palette.Warn, context.dp(20f)),
+            LinearLayout.LayoutParams(context.dp(20f), context.dp(20f)).apply { rightMargin = context.dp(12f) },
         )
-        inner.addView(View(context), LinearLayout.LayoutParams(1, context.dp(6f)))
+        row.addView(
+            context.textView(text, sizeSp = if (compactPage) 14f else 15f, color = Palette.Text),
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
+        )
+        if (action != null && onAction != null) {
+            row.addView(
+                context.textView(action, sizeSp = UiType.action(compactPage), color = Palette.Warn).apply {
+                    gravity = Gravity.CENTER
+                    background = context.roundedBackground(0x00000000, 12f, Palette.Warn)
+                    setPadding(context.dp(16f), context.dp(9f), context.dp(16f), context.dp(9f))
+                    isClickable = true
+                    isFocusable = true
+                    setOnClickListener { onAction() }
+                },
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    leftMargin = context.dp(12f)
+                },
+            )
+        }
+        return row
+    }
 
-        if (qr != null) {
-            scanContent(inner, state, qr, actions, compact)
-        } else {
-            statusContent(inner, state, identityLoaded, wirelessOff, actions, compact)
+    /**
+     * 首页的卡片：有线在进行就显示有线的状态，无线在进行就显示无线的（等扫码时是二维码），都没有就是两种连法和「开始连接」。
+     * 除了等扫码，都是居中排：大图标、状态、一两句说明、按钮。
+     */
+    private fun connectCard(
+        wired: ConnectionUiState,
+        wireless: WirelessUiState,
+        identityLoaded: Boolean,
+        wiredOnly: Boolean,
+        carHotspot: Boolean,
+        actions: HomeActions,
+        wirelessActions: WirelessActions,
+        onShowProjection: () -> Unit,
+    ): View {
+        val inner = context.column().apply { gravity = Gravity.CENTER_HORIZONTAL }
+        when {
+            wired.phase != Phase.IDLE -> {
+                // 要用户动手处理的状态（关 USB 调试、拔线重插、手机迟迟不响应）用提醒色。
+                val warning = wired.phase == Phase.USB_DEBUGGING_ON || wired.phase == Phase.REPLUG_REQUIRED ||
+                    wired.step == Step.PHONE_SWITCH_SLOW
+                inner.addView(statusHead(Glyphs.Plug, phaseTitle(context, wired.phase), if (warning) Palette.Warn else Palette.Text))
+                inner.addView(spacerV(if (compactPage) 14f else 24f))
+                wiredBody(inner, wired, warning)
+                inner.addView(spacerV(if (compactPage) 14f else 24f))
+                inner.addView(buttonRow(wiredButtons(wired, actions, onShowProjection)))
+            }
+            wireless.phase != WirelessPhase.IDLE -> {
+                val qr = wireless.qrCode.takeIf { wireless.phase == WirelessPhase.WAITING_FOR_SCAN }
+                if (qr != null) {
+                    wirelessScanContent(inner, wireless, qr, wirelessActions)
+                } else {
+                    inner.addView(statusHead(Glyphs.Wifi, wirelessPhaseTitle(context, wireless), Palette.Text))
+                    inner.addView(spacerV(if (compactPage) 14f else 24f))
+                    centered { wirelessStatusBody(inner, wireless) }
+                    inner.addView(spacerV(if (compactPage) 14f else 24f))
+                    inner.addView(buttonRow(wirelessActiveButtons(wireless, wirelessActions)))
+                }
+            }
+            else -> {
+                // 空闲：「开始连接」紧跟在两种连法下面，说明放最后（按钮要显眼）。
+                inner.addView(ways(wiredOnly, carHotspot))
+                inner.addView(spacerV(if (compactPage) 14f else 24f))
+                centered {
+                    inner.addView(buttonRow(idleButtons(wired, wireless, identityLoaded, wiredOnly, actions, wirelessActions)))
+                    inner.addView(spacerV(if (compactPage) 7f else 12f))
+                    idleLines(inner, wireless, wiredOnly, carHotspot)
+                }
+            }
         }
         return cardBox(context, inner)
     }
 
-    /** 等扫码：说明、二维码、连接码、地址提示、底部状态和「停止」。 */
-    private fun scanContent(
-        inner: LinearLayout,
-        state: WirelessUiState,
-        qr: String,
-        actions: WirelessActions,
-        compact: Boolean,
-    ) {
-        inner.addView(rowDescription(context, wirelessHint(context, state)))
+    /** 把后面往卡片里加的内容整体按居中排（状态页居中，宽屏等扫码时右栏靠左）。 */
+    private fun centered(block: () -> Unit) {
+        centeredText = true
+        try {
+            block()
+        } finally {
+            centeredText = false
+        }
+    }
+
+    /** 状态页的文字是否居中。 */
+    private var centeredText = false
+
+    /** 进行中的状态：大图标，下面状态（「等待插线」「正在连接」「投屏中」……）。 */
+    private fun statusHead(glyph: String, title: String, titleColor: Int): LinearLayout {
+        val column = context.column().apply { gravity = Gravity.CENTER_HORIZONTAL }
+        column.addView(iconTile(context, glyph, large = true))
+        column.addView(
+            context.textView(title, sizeSp = UiType.cardTitle(compactPage), color = titleColor, bold = true).apply {
+                gravity = Gravity.CENTER
+                setPadding(0, context.dp(if (compactPage) 10f else 16f), 0, 0)
+            },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT),
+        )
+        return column
+    }
+
+    /**
+     * 空闲：两种连法并排（窄屏上下排；开着「只用数据线连接」时只有插线）。
+     * 本分支没有 WiFi Direct，扫码卡片右上角不放切换。
+     */
+    private fun ways(wiredOnly: Boolean, carHotspot: Boolean): View {
+        val wide = resources.displayMetrics.widthPixels / resources.displayMetrics.density - 2 * Dimens.PageSide >= WAY_TILE_MIN
+        fun scanTile(): LinearLayout = wayTile(
+            Glyphs.Wifi,
+            context.getString(R.string.home_scan_title_hotspot),
+            context.getString(R.string.home_scan_text),
+        )
+        fun cableTile(): LinearLayout = wayTile(
+            Glyphs.Plug,
+            context.getString(R.string.home_way_cable_title),
+            context.getString(if (wiredOnly) R.string.home_way_cable_text_only else R.string.home_way_cable_text),
+        )
+        return when {
+            wiredOnly -> cableTile().apply {
+                layoutParams = LinearLayout.LayoutParams(context.dp(WAY_TILE_MAX), ViewGroup.LayoutParams.WRAP_CONTENT)
+            }
+            wide -> LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                // 高度都用 wrap_content：外层容器高度按内容算，子视图 MATCH_PARENT 会塌成 0。
+                addView(scanTile(), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                addView(spacerH(20f))
+                addView(cableTile(), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            }
+            else -> context.column().apply {
+                addView(scanTile(), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+                addView(cableTile(), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = context.dp(12f)
+                })
+            }
+        }
+    }
+
+    /** 一种连法：上面大图标，下面名称和一句话，居中。 */
+    private fun wayTile(glyph: String, title: String, text: String): LinearLayout {
+        val padV = if (compactPage) 16 else 24
+        return LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            background = context.roundedBackground(Palette.SegmentBackground, 18f)
+            setPadding(context.dp(20f), context.dp(padV.toFloat()), context.dp(20f), context.dp(padV.toFloat()))
+            addView(iconTile(context, glyph, large = true))
+            addView(
+                context.textView(title, sizeSp = UiType.rowTitle(compactPage) * 1.15f, color = Palette.Text, bold = true).apply {
+                    gravity = Gravity.CENTER
+                    setPadding(0, context.dp(if (compactPage) 10f else 14f), 0, 0)
+                },
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT),
+            )
+            addView(
+                context.textView(text, sizeSp = UiType.rowSummary(compactPage), color = Palette.Muted).apply {
+                    gravity = Gravity.CENTER
+                    setPadding(0, context.dp(4f), 0, 0)
+                },
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT),
+            )
+        }
+    }
+
+    /**
+     * 空闲时的小字：车机蓝牙和无线方式，自动连接的情况（只是说明的那些）。要处理的事在上方提示条里。
+     * 本分支没有 WiFi Direct，补的提示是「鸿蒙 2.0 的手机只能用直连模式」那条 —— 直连用不了，说明插线。
+     */
+    private fun idleLines(inner: LinearLayout, wireless: WirelessUiState, wiredOnly: Boolean, carHotspot: Boolean) {
+        if (wiredOnly) {
+            inner.addView(line(context.getString(R.string.home_connect_wired_only_note), Palette.Muted))
+        } else {
+            inner.addView(line(context.getString(R.string.wireless_tagline) + " " + wirelessNetworkText(context, wireless), Palette.Muted))
+            if (!carHotspot) inner.addView(line(context.getString(R.string.home_scan_no_direct_note), Palette.Warn))
+            wireless.autoHold?.takeUnless { it.needsAction() }?.let { wirelessAutoHoldText(context, it) }
+                ?.let { inner.addView(line(it, Palette.Muted)) }
+        }
+    }
+
+    /** 等扫码：状态、二维码、连接码、说明、「停止」。 */
+    private fun wirelessScanContent(inner: LinearLayout, state: WirelessUiState, qr: String, actions: WirelessActions) {
+        inner.addView(
+            context.textView(wirelessPhaseTitle(context, state), sizeSp = UiType.cardTitle(compactPage), color = Palette.Text, bold = true).apply {
+                gravity = Gravity.CENTER
+            },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT),
+        )
 
         val qrHolder = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
@@ -197,303 +400,248 @@ internal class HomeView(context: Context) : ScrollView(context) {
             setPadding(0, context.dp(8f), 0, context.dp(8f))
         }
         // 二维码按卡片宽度算，最大 260dp。
-        val screenWidth = resources.displayMetrics.widthPixels
-        val side = context.dp(if (screenWidth >= context.dp(Dimens.WIDE_PAGE_MIN)) Dimens.PageSide else Dimens.PageSideNarrow)
-        val available = if (screenWidth >= context.dp(Dimens.WIDE_PAGE_MIN)) {
-            ((screenWidth - side * 2 - context.dp(24f)) * 0.615f).toInt()
-        } else {
-            screenWidth - side * 2 - context.dp(32f)
-        }
+        val widthPx = resources.displayMetrics.widthPixels
+        val sidePx = context.dp(if (widthPx / resources.displayMetrics.density >= Dimens.WIDE_PAGE_MIN) Dimens.PageSide else Dimens.PageSideNarrow)
+        val cardPad = context.dp((if (compactPage) Dimens.CardPaddingCompact else Dimens.CardPadding).toFloat())
+        val available = (widthPx - sidePx * 2 - cardPad * 2).coerceAtLeast(context.dp(QrPinLayout.MIN_QR))
         val qrPx = minOf(available, context.dp(QrPinLayout.MAX_QR)).coerceAtLeast(context.dp(QrPinLayout.FLOOR_QR))
-        val bitmap = QrCodes.bitmap(qr, qrPx)
         qrHolder.addView(ImageView(context).apply {
-            setImageBitmap(bitmap)
+            setImageBitmap(QrCodes.bitmap(qr, qrPx))
             scaleType = ImageView.ScaleType.FIT_CENTER
             setBackgroundColor(android.graphics.Color.WHITE)
             // 老车机屏幕小，不做平滑，模块边缘保持锐利。
             (drawable as? android.graphics.drawable.BitmapDrawable)?.paint?.isFilterBitmap = false
-        }, LinearLayout.LayoutParams(qrPx, qrPx).apply {
-            setPadding(0, 0, 0, 0)
-        })
+        }, LinearLayout.LayoutParams(qrPx, qrPx))
 
         state.pinCode?.let { pin ->
+            val widthDp = qrPx / resources.displayMetrics.density
             val (box, gap) = QrPinLayout.pinRow(
-                qrPx / resources.displayMetrics.density,
+                widthDp,
                 pin.length,
-                if (compact) QrPinLayout.PIN_BOX_COMPACT else QrPinLayout.PIN_BOX,
+                if (compactPage) QrPinLayout.PIN_BOX_COMPACT else QrPinLayout.PIN_BOX,
             )
             if (box > 0f) {
-                qrHolder.addView(View(context), LinearLayout.LayoutParams(1, context.dp(12f)))
+                qrHolder.addView(spacerV(if (compactPage) 10f else 16f))
                 qrHolder.addView(pinBoxes(context, pin, box, gap))
             }
         }
-        inner.addView(qrHolder)
+        inner.addView(qrHolder, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
-        if (state.addressMismatch) {
-            inner.addView(rowDescription(context, context.getString(R.string.wireless_warning_manual_address), warn = true))
+        centered {
+            inner.addView(bodyText(wirelessHint(context, state), Palette.Text2))
+            inner.addView(line(context.getString(R.string.home_connect_or_cable), Palette.Muted))
+            if (state.addressMismatch) inner.addView(line(context.getString(R.string.wireless_warning_manual_address), Palette.Warn))
+            state.notice?.let { inner.addView(line(wirelessNoticeText(context, it), Palette.Warn)) }
+            inner.addView(line(wirelessNetworkText(context, state), Palette.Muted))
+            state.beacon?.let { wirelessBeaconText(context, it) }?.let { inner.addView(line(it, Palette.Muted)) }
+            inner.addView(spacerV(if (compactPage) 10f else 16f))
+            inner.addView(buttonRow(listOf(stopButton(state, actions))))
         }
-        state.bluetoothAddress?.let { address ->
-            inner.addView(
-                rowDescription(
-                    context,
-                    context.getString(
-                        if (state.bluetoothSource == io.github.gcbond.openhc.connection.BluetoothSource.MANUAL) {
-                            R.string.wireless_address_used_manual
-                        } else {
-                            R.string.wireless_address_used_system
-                        },
-                        address,
-                    ),
-                ),
-            )
-            inner.addView(rowDescription(context, context.getString(R.string.wireless_address_check_hint)))
-        }
-        state.notice?.let {
-            inner.addView(rowDescription(context, wirelessNoticeText(context, it), warn = true))
-        }
-
-        // 底部一行：左边无线方式和广播情况，右边「停止」。
-        val bottom = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        val info = listOfNotNull(
-            context.getString(R.string.wireless_network_line),
-            state.beacon?.let { wirelessBeaconText(context, it) },
-        ).joinToString("\n")
-        bottom.addView(context.textView(info, sizeSp = 12f, color = Palette.Muted), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        bottom.addView(
-            pillButton(context, context.getString(R.string.action_stop), primary = false, enabled = state.phase != WirelessPhase.STOPPING, onClick = actions.onStop),
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                leftMargin = context.dp(12f)
-            },
-        )
-        inner.addView(bottom, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            topMargin = context.dp(8f)
-        })
     }
 
-    /** 没有二维码时：居中说明、连接码、提示和按钮。 */
-    private fun statusContent(
-        inner: LinearLayout,
-        state: WirelessUiState,
-        identityLoaded: Boolean,
-        wirelessOff: Boolean,
-        actions: WirelessActions,
-        compact: Boolean,
-    ) {
-        val message = if (wirelessOff) {
-            context.getString(R.string.home_wireless_off_note)
-        } else {
-            wirelessHint(context, state)
-        }
-        inner.addView(
-            context.textView(message, sizeSp = if (compact) 17f else 20f).apply {
-                gravity = Gravity.CENTER_HORIZONTAL
-                setPadding(0, context.dp(16f), 0, 0)
-            },
-        )
-        if (state.phase == WirelessPhase.IDLE && !wirelessOff) {
-            inner.addView(
-                rowDescription(context, context.getString(R.string.wireless_tagline)).apply {
-                    gravity = Gravity.CENTER_HORIZONTAL
-                },
-            )
-        }
-        if (!wirelessOff) {
-            inner.addView(rowDescription(context, context.getString(R.string.wireless_network_line)).apply {
-                gravity = Gravity.CENTER_HORIZONTAL
-            })
-        }
+    /** 无线连接中（没有二维码时）的正文：现在在做什么，连接码，要注意的事。 */
+    private fun wirelessStatusBody(inner: LinearLayout, state: WirelessUiState) {
+        inner.addView(bodyText(wirelessHint(context, state), Palette.Text2))
+        inner.addView(line(wirelessNetworkText(context, state), Palette.Muted))
         state.pinCode?.let { pin ->
-            val widthDp = (resources.displayMetrics.widthPixels / resources.displayMetrics.density) - 64f
+            val widthDp = resources.displayMetrics.widthPixels / resources.displayMetrics.density - 64f
             val (box, gap) = QrPinLayout.pinRow(
                 widthDp,
                 pin.length,
-                if (compact) QrPinLayout.PIN_BOX_COMPACT else QrPinLayout.PIN_BOX,
+                if (compactPage) QrPinLayout.PIN_BOX_COMPACT else QrPinLayout.PIN_BOX,
             )
             if (box > 0f) {
-                inner.addView(pinBoxes(context, pin, box, gap), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    topMargin = context.dp(16f)
-                })
+                inner.addView(pinBoxes(context, pin, box, gap), LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = context.dp(14f) })
             }
         }
-        if (state.addressMismatch && state.phase != WirelessPhase.IDLE) {
-            inner.addView(rowDescription(context, context.getString(R.string.wireless_warning_manual_address), warn = true))
-        }
-        state.notice?.takeUnless { wirelessOff && it == io.github.gcbond.openhc.wireless.WirelessNotice.WiredOnly }?.let {
-            inner.addView(rowDescription(context, wirelessNoticeText(context, it), warn = true))
-        }
-        if (state.phase == WirelessPhase.IDLE && !wirelessOff) {
-            state.autoHold?.let { hold ->
-                wirelessAutoHoldText(context, hold)?.let { inner.addView(rowDescription(context, it)) }
-            }
-        }
-        state.beacon?.let { wirelessBeaconText(context, it) }?.let { inner.addView(rowDescription(context, it)) }
-
-        inner.addView(
-            wirelessButtons(state, identityLoaded, wirelessOff, actions),
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = context.dp(16f)
-                bottomMargin = context.dp(8f)
-            },
-        )
+        if (state.addressMismatch) inner.addView(line(context.getString(R.string.wireless_warning_manual_address), Palette.Warn))
+        state.notice?.let { inner.addView(line(wirelessNoticeText(context, it), Palette.Warn)) }
+        state.beacon?.let { wirelessBeaconText(context, it) }?.let { inner.addView(line(it, Palette.Muted)) }
     }
 
-    private fun wirelessButtons(
-        state: WirelessUiState,
+    /** 有线连接中的正文：现在在做什么，配对时一排连接码，要注意的事。 */
+    private fun wiredBody(inner: LinearLayout, state: ConnectionUiState, warning: Boolean) {
+        inner.addView(bodyText(phaseHint(context, state), if (warning) Palette.Warn else Palette.Text2))
+        val pin = state.pinCode
+        if (state.phase == Phase.PAIRING && pin != null) {
+            val widthDp = resources.displayMetrics.widthPixels / resources.displayMetrics.density - 64f
+            val (box, gap) = QrPinLayout.pinRow(
+                widthDp,
+                pin.length,
+                if (compactPage) QrPinLayout.PIN_BOX_COMPACT else QrPinLayout.PIN_BOX,
+            )
+            if (box > 0f) {
+                inner.addView(pinBoxes(context, pin, box, gap), LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = context.dp(14f) })
+            }
+        }
+        state.notice?.let { inner.addView(line(noticeText(context, it), Palette.Warn)) }
+    }
+
+    private fun stopButton(state: WirelessUiState, actions: WirelessActions): View =
+        pillButton(context, context.getString(R.string.action_stop), primary = false, enabled = state.phase != WirelessPhase.STOPPING, onClick = actions.onStop)
+
+    private fun wirelessActiveButtons(state: WirelessUiState, actions: WirelessActions): List<View> {
+        val buttons = mutableListOf<View>()
+        if (state.phase == WirelessPhase.PROJECTING) {
+            buttons += pillButton(context, context.getString(R.string.action_show_projection), onClick = actions.onShowProjection)
+        }
+        buttons += stopButton(state, actions)
+        return buttons
+    }
+
+    private fun wiredButtons(state: ConnectionUiState, actions: HomeActions, onShowProjection: () -> Unit): List<View> {
+        val buttons = mutableListOf<View>()
+        if (state.phase == Phase.PROJECTING) {
+            buttons += pillButton(context, context.getString(R.string.action_show_projection), onClick = onShowProjection)
+        }
+        if (state.phase == Phase.REPLUG_REQUIRED) {
+            buttons += pillButton(context, context.getString(R.string.action_retry_now), primary = false, onClick = actions.onRetryNow)
+        }
+        buttons += pillButton(
+            context,
+            context.getString(R.string.action_stop),
+            primary = false,
+            enabled = state.phase != Phase.STOPPING,
+            onClick = actions.onStop,
+        )
+        return buttons
+    }
+
+    /** 空闲时的按钮：「开始连接」；缺权限、蓝牙没开等时换成去处理的按钮。 */
+    private fun idleButtons(
+        wired: ConnectionUiState,
+        wireless: WirelessUiState,
         identityLoaded: Boolean,
-        wirelessOff: Boolean,
-        actions: WirelessActions,
-    ): View {
-        val row = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
+        wiredOnly: Boolean,
+        actions: HomeActions,
+        wirelessActions: WirelessActions,
+    ): List<View> {
+        if (wired.notice == Notice.VpnConsentRequired) {
+            return listOf(pillButton(context, context.getString(R.string.action_grant_vpn), wide = true, onClick = actions.onGrantVpn))
         }
-        fun add(text: String, primary: Boolean, enabled: Boolean = true, onClick: () -> Unit) {
-            row.addView(
-                pillButton(context, text, primary = primary, enabled = enabled, onClick = onClick),
-                LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    if (row.childCount > 0) leftMargin = context.dp(12f)
-                },
+        if (wired.notice is Notice.TrustStoreCorrupt) {
+            return listOf(pillButton(context, context.getString(R.string.action_reset_trust), wide = true, onClick = actions.onResetTrustStore))
+        }
+        val buttons = mutableListOf<View>()
+        // 手机插着却没在连（点过停止、还没同意 VPN 授权、插线时界面没开）：给一个连它的按钮，不用拔了重插。
+        if (actions.phonePlugged()) {
+            buttons += pillButton(
+                context,
+                context.getString(R.string.action_connect_plugged),
+                primary = wiredOnly,
+                wide = wiredOnly,
+                onClick = actions.onStart,
             )
         }
-        if (state.phase != WirelessPhase.IDLE) {
-            if (state.phase == WirelessPhase.PROJECTING) {
-                add(context.getString(R.string.action_show_projection), primary = true, onClick = actions.onShowProjection)
-            }
-            add(
-                context.getString(R.string.action_stop),
-                primary = false,
-                enabled = state.phase != WirelessPhase.STOPPING,
-                onClick = actions.onStop,
-            )
-            return row
-        }
-        if (wirelessOff) {
-            add(context.getString(R.string.wireless_action_open_settings), primary = true, onClick = actions.onOpenSettings)
-            return row
-        }
-        val start = context.getString(R.string.wireless_action_start)
-        when (val notice = state.notice) {
-            is io.github.gcbond.openhc.wireless.WirelessNotice.PermissionsDenied -> if (notice.permanently) {
-                add(context.getString(R.string.wireless_action_app_settings), primary = true, onClick = actions.onOpenAppSettings)
-                add(start, primary = false, onClick = actions.onStart)
+        if (!wiredOnly) buttons += wirelessIdleButtons(wireless, identityLoaded, wirelessActions)
+        return buttons
+    }
+
+    private fun wirelessIdleButtons(state: WirelessUiState, identityLoaded: Boolean, actions: WirelessActions): List<View> {
+        val start = context.getString(R.string.home_connect_start)
+        return when (val notice = state.notice) {
+            is WirelessNotice.PermissionsDenied -> if (notice.permanently) {
+                listOf(
+                    pillButton(context, context.getString(R.string.wireless_action_app_settings), onClick = actions.onOpenAppSettings),
+                    pillButton(context, start, primary = false, onClick = actions.onStart),
+                )
             } else {
-                add(context.getString(R.string.wireless_action_grant), primary = true, onClick = actions.onStart)
+                listOf(pillButton(context, context.getString(R.string.wireless_action_grant), onClick = actions.onStart))
             }
-            io.github.gcbond.openhc.wireless.WirelessNotice.BluetoothOff -> {
-                add(context.getString(R.string.wireless_action_enable_bt), primary = true, onClick = actions.onEnableBluetooth)
-                add(start, primary = false, onClick = actions.onStart)
-            }
-            io.github.gcbond.openhc.wireless.WirelessNotice.BluetoothAddressMissing ->
-                add(context.getString(R.string.wireless_action_fill_bt), primary = true, onClick = actions.onOpenSettings)
-            io.github.gcbond.openhc.wireless.WirelessNotice.WiredOnly ->
-                add(context.getString(R.string.wireless_action_open_settings), primary = true, onClick = actions.onOpenSettings)
-            is io.github.gcbond.openhc.wireless.WirelessNotice.TrustStoreCorrupt ->
-                add(context.getString(R.string.action_reset_trust), primary = true, onClick = actions.onResetTrustStore)
-            else -> add(start, primary = true, enabled = identityLoaded, onClick = actions.onStart)
+            // 「修改系统设置」只能去系统设置页打开：给它自己的按钮，别让车主以为只能干看着。
+            WirelessNotice.WriteSettingsRequired -> listOf(
+                pillButton(context, context.getString(R.string.wireless_action_app_settings), onClick = actions.onOpenWriteSettings),
+                pillButton(context, start, primary = false, onClick = actions.onStart),
+            )
+            WirelessNotice.BluetoothOff -> listOf(
+                pillButton(context, context.getString(R.string.wireless_action_enable_bt), onClick = actions.onEnableBluetooth),
+                pillButton(context, start, primary = false, onClick = actions.onStart),
+            )
+            WirelessNotice.BluetoothAddressMissing ->
+                listOf(pillButton(context, context.getString(R.string.wireless_action_fill_bt), onClick = actions.onOpenSettings))
+            is WirelessNotice.TrustStoreCorrupt ->
+                listOf(pillButton(context, context.getString(R.string.action_reset_trust), onClick = actions.onResetTrustStore))
+            else -> listOf(pillButton(context, start, enabled = identityLoaded, wide = true, onClick = actions.onStart))
         }
+    }
+
+    /** 页脚：左边当前模式，右边版本。 */
+    private fun footer(prefs: WirelessPreferences): View {
+        val row = context.row().apply {
+            gravity = Gravity.BOTTOM
+        }
+        row.addView(
+            context.textView(
+                context.getString(R.string.home_mode, modeSummary(context, prefs)),
+                sizeSp = UiType.footer(compactPage),
+                color = Palette.Muted,
+            ),
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
+        )
+        row.addView(
+            context.textView(
+                context.getString(R.string.home_version, BuildConfig.VERSION_NAME),
+                sizeSp = UiType.footer(compactPage),
+                color = Palette.Muted,
+            ),
+        )
         return row
     }
 
-    /** 右栏「有线连接」。 */
-    private fun wiredCard(
-        state: ConnectionUiState,
-        identityLoaded: Boolean,
-        actions: HomeActions,
-        onShowProjection: () -> Unit,
-        compact: Boolean,
-    ): View {
-        val warning = state.phase == Phase.USB_DEBUGGING_ON || state.phase == Phase.REPLUG_REQUIRED ||
-            state.step == Step.PHONE_SWITCH_SLOW
-        val inner = context.column()
-        inner.addView(cardHeading(context, context.getString(R.string.home_wired_title)))
-        inner.addView(
-            context.textView(
-                phaseTitle(context, state.phase),
-                sizeSp = 18f,
-                color = if (warning) Palette.Warn else Palette.Text,
-                bold = true,
-            ).apply { setPadding(0, context.dp(6f), 0, 0) },
-        )
-        inner.addView(
-            context.textView(phaseHint(context, state), sizeSp = 13f, color = if (warning) Palette.Warn else Palette.Muted).apply {
-                setPadding(0, context.dp(6f), 0, 0)
-            },
-        )
-        val pin = state.pinCode
-        if (state.phase == Phase.PAIRING && pin != null) {
-            val widthDp = (resources.displayMetrics.widthPixels / resources.displayMetrics.density) - 64f
-            val (box, gap) = QrPinLayout.pinRow(
-                widthDp,
-                pin.length,
-                if (compact) QrPinLayout.PIN_BOX_COMPACT else QrPinLayout.PIN_BOX,
-            )
-            if (box > 0f) {
-                inner.addView(pinBoxes(context, pin, box, gap), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    topMargin = context.dp(12f)
+    // ---------- 小工具 ----------
+
+    private fun spacerV(heightDp: Float): View = View(context).apply {
+        layoutParams = LinearLayout.LayoutParams(1, context.dp(heightDp))
+    }
+
+    private fun spacerH(widthDp: Float): View = View(context).apply {
+        layoutParams = LinearLayout.LayoutParams(context.dp(widthDp), 1)
+    }
+
+    /** 一排按钮，居中，按钮之间 12dp。 */
+    private fun buttonRow(buttons: List<View>): LinearLayout =
+        LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            buttons.forEachIndexed { index, view ->
+                addView(view, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    if (index > 0) leftMargin = context.dp(12f)
                 })
             }
         }
-        state.notice?.let {
-            inner.addView(
-                rowDescription(context, noticeText(context, it), warn = true).apply {
-                    setPadding(0, context.dp(6f), 0, 0)
-                },
-            )
+
+    /** 卡片里的一两句正文。 */
+    private fun bodyText(text: String, color: Int): View =
+        context.textView(text, sizeSp = UiType.cardText(compactPage), color = color).apply {
+            gravity = if (centeredText) Gravity.CENTER else Gravity.START
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         }
 
-        val buttons = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+    /** 卡片里的一行小字（说明、提醒）。 */
+    private fun line(text: String, color: Int): View =
+        context.textView(text, sizeSp = UiType.hint, color = color).apply {
+            gravity = if (centeredText) Gravity.CENTER else Gravity.START
+            setPadding(0, context.dp(8f), 0, 0)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         }
-        fun add(text: String, primary: Boolean, enabled: Boolean = true, onClick: () -> Unit) {
-            buttons.addView(
-                pillButton(context, text, primary = primary, enabled = enabled, onClick = onClick),
-                LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    if (buttons.childCount > 0) leftMargin = context.dp(12f)
-                },
-            )
-        }
-        if (state.phase == Phase.IDLE) {
-            when (state.notice) {
-                Notice.VpnConsentRequired -> add(context.getString(R.string.action_grant_vpn), true, onClick = actions.onGrantVpn)
-                is Notice.TrustStoreCorrupt -> add(context.getString(R.string.action_reset_trust), true, onClick = actions.onResetTrustStore)
-                else -> {
-                    add(context.getString(R.string.action_start), true, enabled = identityLoaded, onClick = actions.onStart)
-                    // 手机已经插着却没在连（点过停止、或还没同意 VPN 授权）：给一个直接连它的按钮。
-                    if (actions.phonePlugged()) {
-                        add(context.getString(R.string.action_connect_plugged), false, enabled = identityLoaded, onClick = actions.onStart)
-                    }
-                }
-            }
-        } else {
-            if (state.phase == Phase.PROJECTING) {
-                add(context.getString(R.string.action_show_projection), true, onClick = onShowProjection)
-            }
-            if (state.phase == Phase.REPLUG_REQUIRED) {
-                add(context.getString(R.string.action_retry_now), false, onClick = actions.onRetryNow)
-            }
-            add(context.getString(R.string.action_stop), false, enabled = state.phase != Phase.STOPPING, onClick = actions.onStop)
-        }
-        inner.addView(buttons, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            topMargin = context.dp(14f)
-        })
-        return cardBox(context, inner)
-    }
 
-    /** 左下角：版本、当前模式。 */
-    private fun footer(prefs: WirelessPreferences, compact: Boolean): View {
-        val mode = if (prefs.wiredOnly) {
-            context.getString(R.string.home_mode_wired_only)
-        } else {
-            val parts = mutableListOf(context.getString(R.string.home_mode_both))
-            if (prefs.connectOnBluetooth) parts += context.getString(R.string.home_mode_connect_on_bt)
-            parts.joinToString(" · ")
-        }
-        val text = context.getString(R.string.home_version, BuildConfig.VERSION_NAME) + "\n" +
-            context.getString(R.string.home_mode, mode)
-        return context.textView(text, sizeSp = if (compact) 11f else 12f, color = Palette.Muted)
+    private companion object {
+        /** 两种连法并排要的最小内容宽（dp）。 */
+        const val WAY_TILE_MIN = 520f
+
+        /** 只有一种连法时的最大宽（dp）。 */
+        const val WAY_TILE_MAX = 380f
     }
+}
+
+/** 当前模式一句话：「无线 + 有线」或「只用数据线」，后面接开着的自动连接选项。首页页脚和设置页底部共用。 */
+internal fun modeSummary(context: Context, prefs: WirelessPreferences): String {
+    if (prefs.wiredOnly) return context.getString(R.string.home_mode_wired_only)
+    val parts = mutableListOf(context.getString(R.string.home_mode_both))
+    if (prefs.connectOnBluetooth) parts += context.getString(R.string.home_mode_connect_on_bt)
+    return parts.joinToString(" · ")
 }

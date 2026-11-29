@@ -8,9 +8,6 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
-import android.widget.Button
-import android.widget.HorizontalScrollView
-import android.widget.ImageButton
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -19,41 +16,129 @@ import android.widget.TextView
 //
 // android4-support 分支：原来是 Compose 的 Material3 主题 + 一堆自定义 composable，现在全部换成
 // 系统 View + 手写 drawable。不依赖任何 UI 库，minSdk 16 就能跑。
+// 配色、尺寸、字号和 main 分支对齐（深色 / 浅色两套，顶上太阳 / 月亮切换），只是换成普通 View。
 
-/** 配色。车机上常年开着，固定用深色，不跟系统深浅色走。 */
+/**
+ * 配色。深色、浅色两套，[dark] 由 [MainActivity][io.github.gcbond.openhc.MainActivity] 按设置写入，
+ * 顶上太阳 / 月亮切换后重画整页。色值和 main 分支的 Palette 一致。
+ *
+ * 注意：这些是 `get()` 属性，读的时候才取当前值 —— 页面重建时才读，所以切主题后重画就能换过来。
+ */
 internal object Palette {
-    const val Background = 0xFF111822.toInt()
-    const val Card = 0x26FFFFFF
-    const val Text = 0xFFFFFFFF.toInt()
-    const val Muted = 0xFFB0B6C0.toInt()
-    const val Accent = 0xFF8FB8FF.toInt()
-    const val Warn = 0xFFFFB74D.toInt()
-    const val On = 0xFF2D7DF6.toInt()
-    const val SwitchOff = 0xFF4A505A.toInt()
-    const val Button = 0xFF59606B.toInt()
-    const val SegmentBackground = 0x1AFFFFFF
-    const val Divider = 0x1FFFFFFF
-    const val PinBox = 0xFF565D65.toInt()
-    const val PinText = 0xFFEBF4FE.toInt()
-    const val PrimaryStart = 0xFF1590FA.toInt()
-    const val PrimaryEnd = 0xFF00ACEB.toInt()
-    const val Secondary = 0xFF365173.toInt()
-    const val Raised = 0xFF1E2632.toInt()
+    /** 当前是不是深色。 */
+    @Volatile
+    var dark: Boolean = true
+
+    private fun pick(darkColor: Int, lightColor: Int): Int = if (dark) darkColor else lightColor
+
+    /** 页面底色。 */
+    val Background: Int get() = pick(0xFF0D1117.toInt(), 0xFFF2F4F7.toInt())
+
+    /** 卡片、分组框。 */
+    val Card: Int get() = pick(0xFF161B22.toInt(), 0xFFFFFFFF.toInt())
+
+    /** 卡片描边：浅色时白卡片放在浅灰底上要一圈细线，深色时不画。 */
+    val CardBorder: Int get() = pick(0x00000000, 0xFFE3E7ED.toInt())
+
+    val Text: Int get() = pick(0xFFF0F3F7.toInt(), 0xFF0F172A.toInt())
+
+    /** 比正文淡一档、仍要读的文字（卡片里的一句话说明）。 */
+    val Text2: Int get() = pick(0xFFC9D1DC.toInt(), 0xFF334155.toInt())
+
+    /** 次要文字：说明、页脚。 */
+    val Muted: Int get() = pick(0xFFA0A9B8.toInt(), 0xFF556070.toInt())
+
+    /** 小标题、图标。 */
+    val Accent: Int get() = pick(0xFF7FB0FF.toInt(), 0xFF1D4ED8.toInt())
+
+    /** 图标底下的浅色方块。 */
+    val Tint: Int get() = pick(0x292563EB, 0x1A2563EB)
+
+    /** 要用户注意的：缺东西、出错、需要重开才生效。 */
+    val Warn: Int get() = pick(0xFFF4B740.toInt(), 0xFF9A6200.toInt())
+    val WarnBackground: Int get() = pick(0x1AF4B740, 0xFFFFF6E0.toInt())
+    val WarnBorder: Int get() = pick(0x59F4B740, 0xFFF2C76B.toInt())
+
+    /** 好的状态（开着、已连上）的小圆点。 */
+    val Positive: Int get() = pick(0xFF3DD68C.toInt(), 0xFF16A34A.toInt())
+
+    /** 主按钮、开关打开、选项选中。上面的字用 [OnAccent]。 */
+    val On: Int get() = 0xFF2563EB.toInt()
+    val OnAccent: Int get() = Color.WHITE
+    val SwitchOff: Int get() = pick(0xFF3A4352.toInt(), 0xFFCBD2DC.toInt())
+
+    /** 次要按钮（「设置」「返回」「停止」、行内小按钮）的底色和字色。 */
+    val Button: Int get() = pick(0xFF262E3B.toInt(), 0xFFE8ECF1.toInt())
+    val ButtonText: Int get() = pick(0xFFF0F3F7.toInt(), 0xFF0F172A.toInt())
+
+    /** 分段选择、声道一排的底槽。 */
+    val SegmentBackground: Int get() = pick(0xFF0D1117.toInt(), 0xFFEEF1F5.toInt())
+    val Divider: Int get() = pick(0xFF232A35.toInt(), 0xFFE8ECF1.toInt())
+
+    /** 连接码方框。 */
+    val PinBox: Int get() = pick(0xFF262E3B.toInt(), 0xFFE8ECF1.toInt())
+    val PinText: Int get() = pick(0xFFF0F3F7.toInt(), 0xFF0F172A.toInt())
+
+    /** 弹出框的底色。 */
+    val Raised: Int get() = pick(0xFF1E2530.toInt(), 0xFFFFFFFF.toInt())
+
+    /** 设置页左边目录里选中的那一项。 */
+    val NavSelected: Int get() = pick(0xFF1E2530.toInt(), 0xFFDCE7FD.toInt())
+    val NavSelectedText: Int get() = pick(0xFFFFFFFF.toInt(), 0xFF1E3A8A.toInt())
+
+    /** 太阳、月亮选中时的颜色。 */
+    val Sun: Int get() = 0xFFD97706.toInt()
+    val Moon: Int get() = 0xFFFFD27A.toInt()
 }
 
 /** 公共尺寸（dp 转 px 用 [dp]）。 */
 internal object Dimens {
     /** 页面左右留白（宽屏）。 */
-    const val PageSide = 28f
+    const val PageSide = 32f
 
     /** 页面左右留白（窄屏）。 */
     const val PageSideNarrow = 16f
 
     /** 视口宽度到这个值算宽屏。 */
-    const val WIDE_PAGE_MIN = 900f
+    const val WIDE_PAGE_MIN = 600f
 
     /** 高度低于这个值算「矮屏」（横屏车机常见）。 */
-    const val CompactHeight = 480f
+    const val CompactHeight = 560f
+
+    const val CardRadius = 20f
+    const val CardPadding = 24f
+    const val CardPaddingCompact = 16f
+}
+
+/**
+ * 各处字号（sp）。和 main 分支的 UiType 一致：只定字号、粗细，颜色由调用处给。
+ * 参数 [compact] 是「矮屏」，收一档。
+ */
+internal object UiType {
+    fun title(compact: Boolean) = if (compact) 20f else 24f
+    const val topButton = 17f
+    fun pill(compact: Boolean) = if (compact) 17f else 19f
+    fun action(compact: Boolean) = if (compact) 14f else 15f
+
+    // 首页卡片
+    fun cardTitle(compact: Boolean) = if (compact) 22f else 26f
+    fun cardText(compact: Boolean) = if (compact) 15f else 17f
+    fun cardHeader(compact: Boolean) = if (compact) 13f else 15f
+    const val status = 19f
+    const val hint = 14f
+    fun message(compact: Boolean) = if (compact) 17f else 20f
+    fun footer(compact: Boolean) = if (compact) 12f else 13f
+
+    // 设置页
+    fun groupTitle(compact: Boolean) = if (compact) 13f else 14f
+    fun nav(compact: Boolean) = if (compact) 15f else 17f
+    fun rowTitle(compact: Boolean) = if (compact) 16f else 18f
+    fun rowSummary(compact: Boolean) = if (compact) 13f else 14f
+    fun rowDesc(compact: Boolean) = if (compact) 13f else 14f
+    fun rowNote(compact: Boolean) = if (compact) 13f else 14f
+    fun option(compact: Boolean) = if (compact) 14f else 16f
+    fun value(compact: Boolean) = if (compact) 14f else 15f
+    fun chevron(compact: Boolean) = if (compact) 18f else 20f
 }
 
 internal fun Context.dp(value: Float): Int =
@@ -61,6 +146,9 @@ internal fun Context.dp(value: Float): Int =
 
 internal fun Context.sp(value: Float): Float =
     TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, value, resources.displayMetrics)
+
+/** 当前页面是不是矮屏（横屏车机常见）。页面重建时由根布局按实际高度算好写进来。 */
+internal var compactPage: Boolean = false
 
 /** 圆角实心背景。 */
 internal fun Context.roundedBackground(
@@ -72,15 +160,8 @@ internal fun Context.roundedBackground(
     shape = GradientDrawable.RECTANGLE
     cornerRadius = dp(radiusDp).toFloat()
     setColor(color)
-    if (strokeColor != null) setStroke(dp(strokeDp), strokeColor)
+    if (strokeColor != null && Color.alpha(strokeColor) != 0) setStroke(dp(strokeDp), strokeColor)
 }
-
-/** 渐变胶囊背景（主按钮）。 */
-internal fun gradientPill(context: Context): GradientDrawable =
-    GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(Palette.PrimaryStart, Palette.PrimaryEnd)).apply {
-        shape = GradientDrawable.RECTANGLE
-        cornerRadius = context.dp(24f).toFloat()
-    }
 
 /** 造一个统一风格的文字控件。 */
 internal fun Context.textView(
@@ -107,113 +188,235 @@ internal fun Context.row(): LinearLayout =
         gravity = Gravity.CENTER_VERTICAL
     }
 
-/** 页面标题（首页/设置页左上）。 */
+/** 页面标题（首页的应用名、设置页的「设置」）：单行，矮屏收一档。 */
 internal fun pageTitle(context: Context, text: String): TextView =
-    context.textView(text, sizeSp = 26f, bold = true).apply {
-        setPadding(0, context.dp(12f), 0, context.dp(4f))
+    context.textView(text, sizeSp = UiType.title(compactPage), color = Palette.Text, bold = true).apply {
+        maxLines = 1
+        ellipsize = android.text.TextUtils.TruncateAt.END
     }
 
-/** 顶栏小按钮（「设置」「返回」）。 */
-internal fun topBarButton(context: Context, text: String, onClick: () -> Unit): TextView =
-    context.textView(text, sizeSp = 14f, color = Palette.Text).apply {
-        gravity = Gravity.CENTER
-        setPadding(context.dp(16f), context.dp(9f), context.dp(16f), context.dp(9f))
-        background = context.roundedBackground(Palette.Button, 20f)
+/**
+ * 顶栏按钮（「设置」「返回」）：图标加字的圆角按钮。
+ * [glyph] 为空时只写字（老样式，日志弹框等处还在用）。
+ */
+internal fun topBarButton(
+    context: Context,
+    text: String,
+    glyph: String? = null,
+    onLongClick: (() -> Unit)? = null,
+    onClick: () -> Unit,
+): LinearLayout {
+    val row = context.row().apply {
+        background = context.roundedBackground(Palette.Button, 14f)
+        val padV = context.dp(if (compactPage) 10f else 13f)
+        setPadding(context.dp(if (glyph != null) 14f else 18f), padV, context.dp(18f), padV)
         isClickable = true
         isFocusable = true
         setOnClickListener { onClick() }
+        if (onLongClick != null) {
+            isLongClickable = true
+            setOnLongClickListener { onLongClick(); true }
+        }
     }
+    if (glyph != null) {
+        row.addView(
+            IconView(context, glyph, Palette.ButtonText, context.dp(22f)),
+            LinearLayout.LayoutParams(context.dp(22f), context.dp(22f)).apply { rightMargin = context.dp(8f) },
+        )
+    }
+    row.addView(context.textView(text, sizeSp = UiType.topButton, color = Palette.ButtonText).apply { maxLines = 1 })
+    return row
+}
 
-/** 卡片容器：半透明底 + 圆角 + 内边距。 */
-internal fun cardBox(context: Context, content: LinearLayout): LinearLayout =
-    LinearLayout(context).apply {
+/** 首页左上角的应用标记：蓝底圆角方块里「HC」。 */
+internal fun appMark(context: Context): TextView {
+    val side = if (compactPage) 36 else 42
+    return context.textView("HC", sizeSp = if (compactPage) 14f else 16f, color = Palette.OnAccent, bold = true).apply {
+        gravity = Gravity.CENTER
+        background = context.roundedBackground(Palette.On, 12f)
+        layoutParams = LinearLayout.LayoutParams(context.dp(side.toFloat()), context.dp(side.toFloat()))
+    }
+}
+
+/** 卡片容器：圆角底 + 描边 + 内边距。 */
+internal fun cardBox(context: Context, content: LinearLayout): LinearLayout {
+    val pad = if (compactPage) Dimens.CardPaddingCompact else Dimens.CardPadding
+    return LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
-        background = context.roundedBackground(Palette.Card, 14f)
-        setPadding(context.dp(16f), context.dp(14f), context.dp(16f), context.dp(14f))
-        addView(content)
+        background = context.roundedBackground(Palette.Card, Dimens.CardRadius, Palette.CardBorder)
+        setPadding(context.dp(pad), context.dp(pad), context.dp(pad), context.dp(pad))
+        addView(content, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
     }
+}
 
-/** 胶囊按钮。[primary] 为 true 时用蓝色渐变，否则用次级底色。 */
+/** 卡片左上角的图标：浅蓝方块里一个线条图标。 */
+internal fun iconTile(context: Context, glyph: String, large: Boolean = false): LinearLayout {
+    val tile = when {
+        large && !compactPage -> 72
+        large || !compactPage -> 56
+        else -> 44
+    }
+    val radius = if (large) 20f else 16f
+    return LinearLayout(context).apply {
+        orientation = LinearLayout.VERTICAL
+        gravity = Gravity.CENTER
+        background = context.roundedBackground(Palette.Tint, radius)
+        val inner = (tile * 0.54f).toInt()
+        addView(
+            IconView(context, glyph, Palette.Accent, context.dp(inner.toFloat())),
+            LinearLayout.LayoutParams(context.dp(inner.toFloat()), context.dp(inner.toFloat())),
+        )
+        layoutParams = LinearLayout.LayoutParams(context.dp(tile.toFloat()), context.dp(tile.toFloat()))
+    }
+}
+
+/**
+ * 大按钮：连接相关的主要操作（开始、回到投屏画面）蓝底白字，次要的（停止）灰底。
+ * [wide] 时更宽（首页空闲的「开始连接」用）。
+ */
 internal fun pillButton(
     context: Context,
     text: String,
     primary: Boolean = true,
     enabled: Boolean = true,
+    wide: Boolean = false,
     onClick: () -> Unit,
-): TextView = context.textView(text, sizeSp = 15f, bold = true).apply {
+): TextView = context.textView(text, sizeSp = UiType.pill(compactPage), color = if (primary) Palette.OnAccent else Palette.ButtonText, bold = true).apply {
     gravity = Gravity.CENTER
-    setPadding(context.dp(22f), context.dp(11f), context.dp(22f), context.dp(11f))
-    background = if (primary) gradientPill(context) else context.roundedBackground(Palette.Secondary, 24f)
-    alpha = if (enabled) 1f else 0.45f
+    val padH = if (wide) context.dp(28f) else context.dp(24f)
+    setPadding(padH, context.dp(if (compactPage) 10f else 13f), padH, context.dp(if (compactPage) 10f else 13f))
+    background = context.roundedBackground(if (primary) Palette.On else Palette.Button, 16f)
+    minWidth = context.dp(if (wide) (if (compactPage) 240f else 320f) else (if (compactPage) 140f else 180f))
+    alpha = if (enabled) 1f else 0.4f
     isEnabled = enabled
     isClickable = enabled
     isFocusable = enabled
     setOnClickListener { if (enabled) onClick() }
 }
 
-/** 小号操作按钮（设置行右侧）。 */
-internal fun actionButton(context: Context, text: String, onClick: () -> Unit): TextView =
-    context.textView(text, sizeSp = 13f, color = Palette.Text).apply {
-        gravity = Gravity.CENTER
-        setPadding(context.dp(14f), context.dp(7f), context.dp(14f), context.dp(7f))
-        background = context.roundedBackground(Palette.Button, 16f)
-        isClickable = true
-        isFocusable = true
-        setOnClickListener { onClick() }
+/** 小号操作按钮（设置行右侧、弹框里：保存、清除、试听、知道了等）。 */
+internal fun actionButton(
+    context: Context,
+    text: String,
+    kind: ActionKind = ActionKind.NORMAL,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+): TextView {
+    val bg = when (kind) {
+        ActionKind.NORMAL -> Palette.Button
+        ActionKind.PRIMARY -> Palette.On
+        ActionKind.DANGER -> Palette.Warn
     }
+    val foreground = when (kind) {
+        ActionKind.NORMAL -> Palette.ButtonText
+        ActionKind.PRIMARY -> Palette.OnAccent
+        ActionKind.DANGER -> Palette.Background
+    }
+    return context.textView(text, sizeSp = UiType.action(compactPage), color = foreground).apply {
+        gravity = Gravity.CENTER
+        setPadding(context.dp(18f), context.dp(10f), context.dp(18f), context.dp(10f))
+        background = context.roundedBackground(bg, 12f)
+        alpha = if (enabled) 1f else 0.4f
+        isEnabled = enabled
+        isClickable = enabled
+        isFocusable = enabled
+        setOnClickListener { if (enabled) onClick() }
+    }
+}
+
+/** 行内小按钮的种类。 */
+internal enum class ActionKind { NORMAL, PRIMARY, DANGER }
 
 /** 小标题（分组名、卡片名）。 */
 internal fun cardHeading(context: Context, text: String): TextView =
-    context.textView(text, sizeSp = 13f, color = Palette.Accent, bold = true)
+    context.textView(text, sizeSp = UiType.cardHeader(compactPage), color = Palette.Muted, bold = true)
 
-/** 分组框：小标题 + 一组行，行之间画细线。 */
-internal fun settingsGroup(context: Context, title: String, rows: List<View>): LinearLayout {
+/**
+ * 分组框：组名 + 一组行，行之间画细线（第一条不画）。
+ * [showTitle] 为假时不写组名（设置页左边有目录时，目录已经写了分类名）。
+ */
+internal fun settingsGroup(
+    context: Context,
+    title: String,
+    rows: List<View>,
+    showTitle: Boolean = true,
+): LinearLayout {
     val inner = context.column()
-    inner.addView(cardHeading(context, title))
-    inner.addView(View(context).apply {
-        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, context.dp(8f))
-    })
-    rows.forEachIndexed { index, row ->
-        if (index > 0) {
-            inner.addView(View(context).apply {
-                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1).apply {
-                    topMargin = context.dp(8f)
-                    bottomMargin = context.dp(8f)
-                }
-                setBackgroundColor(Palette.Divider)
-            })
-        }
-        inner.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+    if (showTitle && title.isNotEmpty()) {
+        inner.addView(cardHeading(context, title).apply {
+            setPadding(context.dp(4f), 0, 0, context.dp(if (compactPage) 6f else 8f))
+        })
     }
-    return cardBox(context, inner)
+    val body = context.column().apply {
+        background = context.roundedBackground(Palette.Card, Dimens.CardRadius, Palette.CardBorder)
+    }
+    rows.forEachIndexed { index, row ->
+        if (index > 0) body.addView(divider(context))
+        body.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+    }
+    inner.addView(body, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+    return inner
 }
 
-/** 分组里的一行：标题 + 可选说明 + 右侧控件。 */
+/** 分组里行与行之间的细线（左侧缩进，和 main 一样）。 */
+internal fun divider(context: Context): View = View(context).apply {
+    setBackgroundColor(Palette.Divider)
+    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, maxOf(1, context.dp(1f) / 2)).apply {
+        leftMargin = context.dp(16f)
+    }
+}
+
+/** 行内容的左右上下内边距（和 main 的 rowPadding 一致）。 */
+internal fun View.rowPadding(context: Context) {
+    val v = context.dp(if (compactPage) 12f else 16f)
+    setPadding(v, v, v, v)
+}
+
+/** 分组里的一行：标题 + 一句话 + 说明 + 提示，右侧控件。整行可点。 */
 internal fun settingsRow(
     context: Context,
     title: String,
     description: String? = null,
     trailing: View? = null,
+    summary: String? = null,
+    note: String? = null,
+    noteWarn: Boolean = true,
     onClick: (() -> Unit)? = null,
 ): LinearLayout {
-    val left = context.column().apply {
-        addView(context.textView(title, sizeSp = 15f))
-        if (description != null) {
-            addView(context.textView(description, sizeSp = 13f, color = Palette.Muted).apply {
+    val left = context.column()
+    left.addView(context.textView(title, sizeSp = UiType.rowTitle(compactPage), color = Palette.Text))
+    if (summary != null) {
+        left.addView(
+            context.textView(summary, sizeSp = UiType.rowSummary(compactPage), color = Palette.Muted).apply {
                 setPadding(0, context.dp(3f), 0, 0)
-            })
-        }
+            },
+        )
+    }
+    if (description != null) {
+        left.addView(
+            context.textView(description, sizeSp = UiType.rowDesc(compactPage), color = Palette.Text2).apply {
+                setPadding(0, context.dp(4f), 0, 0)
+            },
+        )
+    }
+    if (note != null) {
+        left.addView(
+            context.textView(note, sizeSp = UiType.rowNote(compactPage), color = if (noteWarn) Palette.Warn else Palette.Muted, bold = noteWarn).apply {
+                setPadding(0, context.dp(4f), 0, 0)
+            },
+        )
     }
     return context.row().apply {
         addView(left, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         if (trailing != null) {
             addView(trailing, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                leftMargin = context.dp(12f)
+                leftMargin = context.dp(16f)
             })
         }
-        setPadding(0, context.dp(6f), 0, context.dp(6f))
+        rowPadding(context)
         if (onClick != null) {
             isClickable = true
+            isFocusable = true
             setOnClickListener { onClick() }
         }
     }
@@ -221,7 +424,7 @@ internal fun settingsRow(
 
 /** 一行说明文字（次要色）。 */
 internal fun rowDescription(context: Context, text: String, warn: Boolean = false): TextView =
-    context.textView(text, sizeSp = 13f, color = if (warn) Palette.Warn else Palette.Muted).apply {
+    context.textView(text, sizeSp = UiType.hint, color = if (warn) Palette.Warn else Palette.Muted).apply {
         setPadding(0, context.dp(4f), 0, context.dp(4f))
     }
 
@@ -233,13 +436,16 @@ internal fun switchRow(
     title: String,
     description: String? = null,
     checked: Boolean,
+    summary: String? = null,
+    note: String? = null,
+    noteWarn: Boolean = true,
     onChange: (Boolean) -> Unit,
 ): LinearLayout {
     val toggle = PillSwitchView(context).apply {
         isChecked = checked
         setOnCheckedChange { onChange(it) }
     }
-    return settingsRow(context, title, description, toggle)
+    return settingsRow(context, title, description, toggle, summary = summary, note = note, noteWarn = noteWarn)
 }
 
 /**
@@ -319,9 +525,13 @@ internal fun segmented(
         setPadding(context.dp(3f), context.dp(3f), context.dp(3f), context.dp(3f))
     }
     options.forEachIndexed { index, label ->
-        val cell = context.textView(label, sizeSp = 13f, color = if (index == selected) Palette.Text else Palette.Muted).apply {
+        val cell = context.textView(
+            label,
+            sizeSp = UiType.option(compactPage),
+            color = if (index == selected) Palette.OnAccent else Palette.Muted,
+        ).apply {
             gravity = Gravity.CENTER
-            setPadding(context.dp(10f), context.dp(7f), context.dp(10f), context.dp(7f))
+            setPadding(context.dp(10f), context.dp(9f), context.dp(10f), context.dp(9f))
             if (index == selected) background = context.roundedBackground(Palette.On, 8f)
             isClickable = true
             isFocusable = true
@@ -332,18 +542,18 @@ internal fun segmented(
     return row
 }
 
-/** 连接码方框：一位一个框。 */
+/** 连接码方框：一位一个框，字高约为方框的八成。 */
 internal fun pinBoxes(context: Context, pin: String, boxDp: Float, gapDp: Float): LinearLayout {
     val row = LinearLayout(context).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER
     }
     pin.forEachIndexed { index, ch ->
-        row.addView(context.textView(ch.toString(), sizeSp = 22f, color = Palette.PinText, bold = true).apply {
+        row.addView(context.textView(ch.toString(), sizeSp = boxDp * 0.8f, color = Palette.PinText).apply {
             gravity = Gravity.CENTER
-            background = context.roundedBackground(Palette.PinBox, 8f)
+            background = context.roundedBackground(Palette.PinBox, 12f)
         }, LinearLayout.LayoutParams(context.dp(boxDp), context.dp(boxDp)).apply {
-            if (index > 0) leftMargin = context.dp(gapDp)
+            if (index > 0) leftMargin = context.dp(gapDp * 2f)
         })
     }
     return row

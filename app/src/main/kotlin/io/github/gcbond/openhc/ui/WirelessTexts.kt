@@ -179,3 +179,25 @@ internal fun wirelessAutoHoldText(context: Context, hold: AutoHold): String? = w
     AutoHold.FOREGROUND_UNAVAILABLE -> context.getString(R.string.wireless_auto_hold_foreground)
     AutoHold.START_FAILED -> context.getString(R.string.wireless_auto_hold_failed)
 }
+
+/** 自动连接没在等的原因里，要车主动手处理的（权限、蓝牙、地址、系统不支持、没打开成）。 */
+internal fun AutoHold.needsAction(): Boolean = when (this) {
+    AutoHold.OVERLAY_MISSING, AutoHold.UI_NOT_SHOWN, AutoHold.HOTSPOT_UNSUPPORTED, AutoHold.IDENTITY_MISSING,
+    AutoHold.BLUETOOTH_OFF, AutoHold.PERMISSIONS_MISSING, AutoHold.ADVERTISING_UNSUPPORTED,
+    AutoHold.BLUETOOTH_ADDRESS_MISSING, AutoHold.START_FAILED,
+    -> true
+    else -> false
+}
+
+/**
+ * 这次用的无线方式（首页小字）。本分支只有「车机开热点」和「车机自带热点」两种：
+ * 没有 WiFi Direct（5 GHz 直连）的后端。
+ */
+internal fun wirelessNetworkText(context: Context, state: WirelessUiState): String {
+    val prefs = io.github.gcbond.openhc.settings.WirelessPreferences(context)
+    return if (prefs.carHotspot) {
+        context.getString(R.string.wireless_network_line_car)
+    } else {
+        context.getString(R.string.wireless_network_line)
+    }
+}
