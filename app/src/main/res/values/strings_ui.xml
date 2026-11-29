@@ -30,7 +30,10 @@
     <string name="settings_log_open">查看连接日志</string>
     <string name="settings_log_summary">连不上、没声音、中途断开时，把这份日志发出来就能定位</string>
     <string name="settings_log_export">导出日志</string>
-    <string name="settings_log_export_summary">存到车机上指定的文件夹（U 盘也行），或直接分享给别人</string>
+    <string name="settings_log_export_summary">直接存到 /sdcard/OpenHC/，不弹任何界面，一步到位</string>
+    <string name="settings_log_save_as">另存到指定目录</string>
+    <string name="settings_log_save_as_summary">自己挑存到哪儿：插了 U 盘可以选 U 盘，车机的「下载」里看不到文件时也能用</string>
+    <string name="settings_log_save_as_unavailable">这台车机的系统里没有「另存为」界面，只能用上面的「导出日志」</string>
     <string name="settings_log_path">日志位置：%1$s</string>
     <string name="settings_bluetooth_test">蓝牙自检</string>
     <string name="settings_bluetooth_test_running">正在检查车机蓝牙…</string>

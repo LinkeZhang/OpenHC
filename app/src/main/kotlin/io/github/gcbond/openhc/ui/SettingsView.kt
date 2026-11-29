@@ -935,18 +935,24 @@ internal class SettingsView(context: Context) : ScrollView(context) {
             context.getString(R.string.settings_log_summary),
             actionButton(context, context.getString(R.string.settings_log_open)) { openDiagnosticLog() },
         )
-        // 日志写在应用私有目录里（别的应用和文件管理器进不去），所以要给一条路把它弄出来：
-        // 安卓 4.4 起用系统的「另存为」挑目录，4.1～4.3 直接落到外置存储的 OpenHC/ 目录。
-        val exportSummary = if (io.github.gcbond.openhc.settings.LogExport.canSaveToChosenFolder()) {
-            context.getString(R.string.settings_log_export_summary)
-        } else {
-            context.getString(R.string.settings_log_path, "/sdcard/OpenHC/")
-        }
+        // 日志写在应用私有目录里（别的应用和文件管理器进不去），所以要给两条路把它弄出来：
+        // 「导出日志」直接落到固定的 /sdcard/OpenHC/（安卓 4.1～5.1 上靠安装即授予的写权限，不依赖文件选择器）；
+        // 「另存到指定目录」走系统的「另存为」，让车主自己挑（U 盘、内部存储都行）。
         val export = settingsRow(
             context,
             context.getString(R.string.settings_log_export),
-            exportSummary,
+            context.getString(R.string.settings_log_export_summary),
             actionButton(context, context.getString(R.string.settings_log_export)) { exportDiagnosticLog() },
+        )
+        val saveAs = settingsRow(
+            context,
+            context.getString(R.string.settings_log_save_as),
+            if (io.github.gcbond.openhc.settings.LogExport.canSaveToChosenFolder()) {
+                context.getString(R.string.settings_log_save_as_summary)
+            } else {
+                context.getString(R.string.settings_log_save_as_unavailable)
+            },
+            actionButton(context, context.getString(R.string.settings_log_save_as)) { saveLogToChosenFolder() },
         )
         val share = settingsRow(
             context,
@@ -965,7 +971,7 @@ internal class SettingsView(context: Context) : ScrollView(context) {
         return settingsGroup(
             context,
             context.getString(R.string.settings_group_diagnostic),
-            listOf(view, export, share, bluetooth),
+            listOf(view, export, saveAs, share, bluetooth),
         )
     }
 
@@ -994,13 +1000,20 @@ internal class SettingsView(context: Context) : ScrollView(context) {
         }, "OpenHC-BluetoothTest").start()
     }
 
-    /** 导出日志：有「另存为」就交给系统让用户挑目录，没有就直接写外置存储。 */
+    /** 「导出日志」：直接写到固定的 /sdcard/OpenHC/，不弹任何界面。 */
     private fun exportDiagnosticLog() {
-        val activity = context as? Activity
-        if (activity != null && io.github.gcbond.openhc.settings.LogExport.launchSave(activity)) return
-        // 安卓 4.1～4.3 没有「另存为」界面，直接写到 /sdcard/OpenHC/。
         val message = io.github.gcbond.openhc.settings.LogExport.saveToLegacyDir(context)
         Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+    }
+
+    /**
+     * 「另存到指定目录」：交给系统的「另存为」让车主挑目录。
+     * 这台系统没有这个界面时如实说一声，不偷偷改写到固定目录（车主会以为存到了自己挑的地方）。
+     */
+    private fun saveLogToChosenFolder() {
+        val activity = context as? Activity
+        if (activity != null && io.github.gcbond.openhc.settings.LogExport.launchSave(activity)) return
+        Toast.makeText(context, R.string.settings_log_save_as_unavailable, Toast.LENGTH_LONG).show()
     }
 
     private fun openDiagnosticLog() {

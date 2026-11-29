@@ -19,9 +19,13 @@ import java.io.IOException
  * 日志本身写在应用私有目录里（见 [DiagnosticLog]），别的应用和车机的文件管理器都进不去，
  * 所以必须由应用自己复制一份出来：
  *
- * - 安卓 4.4（API 19）起用系统的「另存为」界面（`ACTION_CREATE_DOCUMENT`），用户在车机的文件选择器里
- *   自己挑目录（U 盘、内部存储都行），不用申请存储权限，也不用管分区存储的差异。
- * - 安卓 4.1～4.3 没有这个界面，退回直接写到外置存储的 `OpenHC/` 目录（那几版存储权限安装即授予）。
+ * 界面上给两条路，各自独立：
+ * - 「导出日志」：[saveToLegacyDir] 直接写到固定的 `/sdcard/OpenHC/`，一步到位，不弹任何界面。
+ * - 「另存到指定目录」：[launchSave] 用系统的「另存为」界面（`ACTION_CREATE_DOCUMENT`）让用户自己挑目录
+ *   （U 盘、内部存储都行），不用申请存储权限，也不用管分区存储的差异；安卓 4.1～4.3 没有这个界面时返回 false。
+ *
+ * 之所以两条都留：老车机上系统的文件选择器常被 ROM 裁掉，只剩「导出日志」能用；新一点的车上两条都通，
+ * 想存到 U 盘时用「另存到指定目录」。
  * - 「分享」走 `ACTION_SEND`，用 FileProvider 把缓存里的副本授权给接收方，可以直接发微信、蓝牙、邮件。
  *
  * 都是复制、不动原文件：导出的同时日志继续写，方便导完接着复现问题。
@@ -78,8 +82,12 @@ object LogExport {
     }
 
     /**
-     * 安卓 4.1～4.3：直接写到外置存储的 `OpenHC/openhc-diagnostic-<时间>.log`。
+     * 「导出日志」：直接写到外置存储的 `/sdcard/OpenHC/openhc-diagnostic-<时间>.log`，不弹界面。
      * 返回给用户看的一句话（含完整路径，方便他去找）。
+     *
+     * 安卓 4.4～5.1 上 `WRITE_EXTERNAL_STORAGE` 是安装即授予（见 AndroidManifest 的 maxSdkVersion），
+     * 这几版即使系统没有文件选择器也能落到这里；安卓 6.0 起不再有这个权限，写不进去时返回失败原因，
+     * 让车主改用「另存到指定目录」。
      */
     @Suppress("DEPRECATION")
     fun saveToLegacyDir(context: Context): String {

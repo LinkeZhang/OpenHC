@@ -83,12 +83,14 @@
         android:required="false" />
 
     <!--
-        安卓 4.1～4.3 没有系统的「另存为」界面，导出诊断日志只能直接写外置存储（/sdcard/OpenHC/）。
-        这三版上这个权限安装即授予，不用运行时申请。安卓 4.4 起改走「另存为」，不需要它。
+        「导出日志」直接把诊断日志写到外置存储的 /sdcard/OpenHC/。
+        安卓 4.1～5.1 上这个权限安装即授予，不用运行时申请，所以上限放到 22：
+        这几版即使 ROM 把系统文件选择器裁掉了（「另存到指定目录」弹不出来），也能靠这条落到固定目录。
+        安卓 6.0 起不再授予，那条路写不进去会如实提示，让车主改用「另存到指定目录」。
     -->
     <uses-permission
         android:name="android.permission.WRITE_EXTERNAL_STORAGE"
-        android:maxSdkVersion="18" />
+        android:maxSdkVersion="22" />
 
     <!-- 比亚迪车机「选择禁止后台启动项」对话框：安卓 11 起要声明，才查得到车机上有没有它（设置 → 启动）。 -->
     <queries>
