@@ -38,6 +38,10 @@
     <string name="settings_log_volume_internal">内部存储</string>
     <string name="settings_log_volume_sdcard">外置 SD 卡</string>
     <string name="settings_log_volume_usb">U 盘</string>
+    <string name="settings_log_clear">清空日志</string>
+    <string name="settings_log_clear_summary">日志一直自动记，超过 512 KB 会自动裁掉前面一半。想现在清掉、从头记一次时点这个</string>
+    <string name="settings_log_cleared">日志已清空（清掉 %1$d KB），之后会重新开始记</string>
+    <string name="settings_log_clear_empty">日志本来就是空的</string>
     <string name="settings_log_path">日志位置：%1$s</string>
     <string name="settings_bluetooth_test">蓝牙自检</string>
     <string name="settings_bluetooth_test_running">正在检查车机蓝牙…</string>

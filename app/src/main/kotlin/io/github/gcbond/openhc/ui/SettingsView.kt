@@ -968,11 +968,30 @@ internal class SettingsView(context: Context) : ScrollView(context) {
             context.getString(R.string.settings_bluetooth_test_summary),
             actionButton(context, context.getString(R.string.settings_bluetooth_test)) { runBluetoothTest() },
         )
+        // 日志一直自动记，超过 512 KB 会自动裁掉前面一半；想自己清一遍、从头记一次时用这个。
+        val clear = settingsRow(
+            context,
+            context.getString(R.string.settings_log_clear),
+            context.getString(R.string.settings_log_clear_summary),
+            actionButton(context, context.getString(R.string.settings_log_clear)) { clearDiagnosticLog() },
+        )
         return settingsGroup(
             context,
             context.getString(R.string.settings_group_diagnostic),
-            listOf(view, export, saveAs, share, bluetooth),
+            listOf(view, export, saveAs, share, bluetooth, clear),
         )
+    }
+
+    /** 「清空日志」：删掉日志文件，之后重新开始记。清完给一句话说明清掉了多少。 */
+    private fun clearDiagnosticLog() {
+        val size = io.github.gcbond.openhc.settings.DiagnosticLog.file()?.length() ?: 0L
+        io.github.gcbond.openhc.settings.DiagnosticLog.clear()
+        val message = if (size <= 0L) {
+            context.getString(R.string.settings_log_clear_empty)
+        } else {
+            context.getString(R.string.settings_log_cleared, size / 1024)
+        }
+        Toast.makeText(context, message, Toast.LENGTH_LONG).show()
     }
 
     /**
