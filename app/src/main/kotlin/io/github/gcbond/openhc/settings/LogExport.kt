@@ -40,24 +40,110 @@ object LogExport {
     /** 安卓 4.1～4.3 没有「另存为」界面，直接写这里。 */
     private const val LEGACY_DIR = "OpenHC"
 
-    /** 这个系统有没有系统的「另存为」界面。 */
-    fun canSaveToChosenFolder(sdkInt: Int = Build.VERSION.SDK_INT): Boolean = sdkInt >= Build.VERSION_CODES.KITKAT
+    /** 「另存为」的 intent，[canSaveToChosenFolder] 和 [launchSave] 共用。 */
+    private fun saveIntent(): Intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+        addCategory(Intent.CATEGORY_OPENABLE)
+        type = "text/plain"
+        putExtra(Intent.EXTRA_TITLE, DiagnosticLog.exportName())
+    }
 
     /**
-     * 拉起「另存为」界面，让用户挑目录。返回 false 表示这个系统没有这个界面（调用方改用 [saveToLegacyDir]）。
+     * 这个系统有没有系统的「另存为」界面。
+     *
+     * 光看版本号不够：不少车机 ROM（比如 GM-W 的阿里云 OS）系统明明是 4.4 以上，却把
+     * `com.android.documentsui` 整个裁掉了，这时 `ACTION_CREATE_DOCUMENT` 没人接，拉起来只会失败。
+     * 所以除了版本号，还要真的查一遍有没有应用能处理这个 intent。
+     */
+    fun canSaveToChosenFolder(context: Context? = null): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.KITKAT) return false
+        val ctx = context ?: return true
+        return ctx.packageManager.resolveActivity(saveIntent(), 0) != null
+    }
+
+    /**
+     * 拉起「另存为」界面，让用户挑目录。返回 false 表示这个系统没有这个界面
+     * （调用方改用 [writableVolumes] + [saveToVolume] 自己列目录，或退回 [saveToLegacyDir]）。
      */
     fun launchSave(activity: Activity): Boolean {
-        if (!canSaveToChosenFolder()) return false
-        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
-            addCategory(Intent.CATEGORY_OPENABLE)
-            type = "text/plain"
-            putExtra(Intent.EXTRA_TITLE, DiagnosticLog.exportName())
-        }
+        if (!canSaveToChosenFolder(activity)) return false
         return try {
-            activity.startActivityForResult(intent, REQ_SAVE)
+            activity.startActivityForResult(saveIntent(), REQ_SAVE)
             true
         } catch (e: ActivityNotFoundException) {
             false
+        }
+    }
+
+    /** 一个能写的存储位置：给车主看的名字 + 实际路径。 */
+    class Volume(val label: String, val dir: File)
+
+    /**
+     * 列出车机上所有「真的能写进去」的存储位置，给没有系统文件选择器的车机用。
+     *
+     * 顺序就是车主最可能想存的顺序：内部存储 → 外置 SD 卡 → U 盘。
+     * 判据是真写一个探针文件，光看挂载点不够（U 盘口常常挂着但没插盘）。
+     */
+    @Suppress("DEPRECATION")
+    fun writableVolumes(context: Context): List<Volume> {
+        val primary = Environment.getExternalStorageDirectory() ?: return emptyList()
+        val candidates = mutableListOf<Pair<String, File>>()
+        candidates += context.getString(R.string.settings_log_volume_internal) to primary
+        // 外置 SD 卡在安卓 4.x 上通常挂在 /storage/sdcard1，个别 ROM 是 sdcard2。
+        for (i in 1..2) {
+            candidates += context.getString(R.string.settings_log_volume_sdcard) to File("/storage/sdcard$i")
+        }
+        candidates += context.getString(R.string.settings_log_volume_usb) to File("/storage/usbotg")
+        candidates += context.getString(R.string.settings_log_volume_usb) to File("/storage/usbhost1")
+        candidates += context.getString(R.string.settings_log_volume_usb) to File("/storage/udisk")
+        // 有些车机把外置卡挂在自己的目录下，跟着主存储走。
+        candidates += context.getString(R.string.settings_log_volume_sdcard) to File(primary, "external_sd")
+
+        val seen = mutableSetOf<String>()
+        return candidates.mapNotNull { (label, dir) ->
+            val canonical = try {
+                dir.canonicalPath
+            } catch (e: IOException) {
+                dir.absolutePath
+            }
+            if (!seen.add(canonical)) return@mapNotNull null
+            if (!writable(dir)) return@mapNotNull null
+            Volume(label, dir)
+        }
+    }
+
+    /** 这个目录是不是真的能写（不只是存在）。 */
+    private fun writable(dir: File): Boolean = try {
+        if (dir.isDirectory) {
+            val probe = File(dir, ".openhc-write-test")
+            probe.writeText("1")
+            probe.delete()
+            true
+        } else {
+            false
+        }
+    } catch (e: IOException) {
+        false
+    } catch (e: SecurityException) {
+        false
+    }
+
+    /**
+     * 写到车主挑的目录下的 `OpenHC/` 子目录里（不直接扔在根上，免得和车机自己的文件混在一起）。
+     * 返回给用户看的一句话。
+     */
+    fun saveToVolume(context: Context, volume: Volume): String {
+        val text = DiagnosticLog.snapshot()
+        if (text.isEmpty()) return context.getString(R.string.log_export_empty)
+        return try {
+            val dir = File(volume.dir, LEGACY_DIR)
+            if (!dir.exists() && !dir.mkdirs()) return context.getString(R.string.log_export_failed, "建不了目录 ${dir.absolutePath}")
+            val target = File(dir, DiagnosticLog.exportName())
+            target.writeText(text, Charsets.UTF_8)
+            context.getString(R.string.log_export_done, target.absolutePath)
+        } catch (e: IOException) {
+            context.getString(R.string.log_export_failed, e.message ?: e.javaClass.simpleName)
+        } catch (e: SecurityException) {
+            context.getString(R.string.log_export_failed, e.message ?: e.javaClass.simpleName)
         }
     }
 

@@ -33,7 +33,11 @@
     <string name="settings_log_export_summary">直接存到 /sdcard/OpenHC/，不弹任何界面，一步到位</string>
     <string name="settings_log_save_as">另存到指定目录</string>
     <string name="settings_log_save_as_summary">自己挑存到哪儿：插了 U 盘可以选 U 盘，车机的「下载」里看不到文件时也能用</string>
-    <string name="settings_log_save_as_unavailable">这台车机的系统里没有「另存为」界面，只能用上面的「导出日志」</string>
+    <string name="settings_log_save_as_unavailable">车机上找不到能写的目录，只能用上面的「导出日志」</string>
+    <string name="settings_log_save_as_fallback_summary">自己挑存到哪儿：插了 U 盘可以选 U 盘。这台车机没有系统的文件选择器，由本应用列出能写的目录让你选</string>
+    <string name="settings_log_volume_internal">内部存储</string>
+    <string name="settings_log_volume_sdcard">外置 SD 卡</string>
+    <string name="settings_log_volume_usb">U 盘</string>
     <string name="settings_log_path">日志位置：%1$s</string>
     <string name="settings_bluetooth_test">蓝牙自检</string>
     <string name="settings_bluetooth_test_running">正在检查车机蓝牙…</string>

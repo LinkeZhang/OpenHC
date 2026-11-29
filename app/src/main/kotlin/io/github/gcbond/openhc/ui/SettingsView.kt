@@ -947,10 +947,10 @@ internal class SettingsView(context: Context) : ScrollView(context) {
         val saveAs = settingsRow(
             context,
             context.getString(R.string.settings_log_save_as),
-            if (io.github.gcbond.openhc.settings.LogExport.canSaveToChosenFolder()) {
+            if (io.github.gcbond.openhc.settings.LogExport.canSaveToChosenFolder(context)) {
                 context.getString(R.string.settings_log_save_as_summary)
             } else {
-                context.getString(R.string.settings_log_save_as_unavailable)
+                context.getString(R.string.settings_log_save_as_fallback_summary)
             },
             actionButton(context, context.getString(R.string.settings_log_save_as)) { saveLogToChosenFolder() },
         )
@@ -1007,13 +1007,37 @@ internal class SettingsView(context: Context) : ScrollView(context) {
     }
 
     /**
-     * 「另存到指定目录」：交给系统的「另存为」让车主挑目录。
-     * 这台系统没有这个界面时如实说一声，不偷偷改写到固定目录（车主会以为存到了自己挑的地方）。
+     * 「另存到指定目录」：
+     * - 系统有「另存为」界面时交给它，车主在文件选择器里自己挑；
+     * - 没有时（老车机常被 ROM 裁掉）改用应用自己的目录列表，把能写的存储位置列出来让车主挑。
+     * 两种情况都不偷偷改写到固定目录——车主点了「挑地方」就得真的让他挑。
      */
     private fun saveLogToChosenFolder() {
         val activity = context as? Activity
         if (activity != null && io.github.gcbond.openhc.settings.LogExport.launchSave(activity)) return
-        Toast.makeText(context, R.string.settings_log_save_as_unavailable, Toast.LENGTH_LONG).show()
+        chooseFolderAndSave()
+    }
+
+    /** 应用自带的目录选择器：没有系统文件选择器时用。 */
+    private fun chooseFolderAndSave() {
+        val volumes = io.github.gcbond.openhc.settings.LogExport.writableVolumes(context)
+        if (volumes.isEmpty()) {
+            Toast.makeText(context, R.string.settings_log_save_as_unavailable, Toast.LENGTH_LONG).show()
+            return
+        }
+        val labels = volumes.map { "${it.label}\n${it.dir.absolutePath}" }.toTypedArray()
+        android.app.AlertDialog.Builder(context)
+            .setTitle(R.string.settings_log_save_as)
+            .setItems(labels) { _, which ->
+                val volume = volumes[which]
+                Toast.makeText(
+                    context,
+                    io.github.gcbond.openhc.settings.LogExport.saveToVolume(context, volume),
+                    Toast.LENGTH_LONG,
+                ).show()
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
     }
 
     private fun openDiagnosticLog() {
