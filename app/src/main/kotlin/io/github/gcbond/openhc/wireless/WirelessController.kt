@@ -50,6 +50,7 @@ import io.github.gcbond.openhc.platform.wifi.LocalHotspotOwner
 import io.github.gcbond.openhc.platform.wifi.CarHotspot
 import io.github.gcbond.openhc.platform.wifi.CarHotspotSettings
 import io.github.gcbond.openhc.platform.wifi.MacText
+import io.github.gcbond.openhc.platform.wifi.WifiDirectGroupOwner
 import io.github.gcbond.openhc.platform.wifi.WifiStatus
 import io.github.gcbond.openhc.settings.AppSettings
 import io.github.gcbond.openhc.settings.AudioPreferences
@@ -545,9 +546,11 @@ class WirelessController(
             return blocked(kind, WirelessNotice.StartFailed(CAR_HOTSPOT_MISSING), AutoHold.START_FAILED)
         }
         cancelAutoRetry()
+        // 直连和车机自带热点二选一：选了车机自带热点就不建直连组。
+        val directGroup = carHotspot == null && wirelessPrefs.usesWifiDirect
         val current = Attempt(
             ++attemptCounter, kind, config, adapter, identity.host, beacon, bluetoothTrigger, reconnect, resumeWiredAfter, dial,
-            carHotspot,
+            directGroup, carHotspot,
         )
         attempt = current
         // 点「开始」顺带拨的也记进拨号规则：自动拨号不再叠着拨这台手机。
@@ -559,7 +562,11 @@ class WirelessController(
                 "蓝牙地址来源 ${bluetooth.source}，deviceId ${config.deviceId.take(4)}…，" +
                 "画布 ${display.width}x${display.height}@${display.fps} dpi ${display.dpi}，系统 ${Build.VERSION.SDK_INT}，$wifi，" +
                 "已配对手机 ${trustStore.peerCount} 台，声音 ${audio ?: "关"}，" +
-                "手机加入的网络 ${if (carHotspot != null) "车机自带热点（$carHotspot）" else "本地热点"}，" +
+                "手机加入的网络 ${when {
+                    carHotspot != null -> "车机自带热点（$carHotspot）"
+                    directGroup -> "WiFi 直连组"
+                    else -> "本地热点"
+                }}，" +
                 "广播 ${beacon?.let { "开（重新发布 ${it.republishMillis / 1000} 秒，GATT ${if (it.gatt) "开" else "关"}${if (it.declareRandomAddress) "，声明随机地址" else ""}）" } ?: "不发"}",
         )
         DiagnosticLog.log(TAG, "第 ${current.id} 次无线连接的清晰度：${clarity.key}，声明码率 ${VideoClarity.describe(config.display.bitrate)}")
@@ -571,6 +578,7 @@ class WirelessController(
                 current.id,
                 addressMismatch,
                 autoReconnect = kind == Kind.AUTO,
+                direct = directGroup,
                 bluetoothAddress = address,
                 bluetoothSource = bluetooth.source,
             ),
@@ -932,6 +940,8 @@ class WirelessController(
         val resumeWiredAfter: Boolean = false,
         /** 扫码等待时同时由车机去拨的手机（[Kind.MANUAL] 点「开始」时），其他为 null。 */
         val dial: ReconnectTarget? = null,
+        /** 这次不开本地热点，改建 WiFi 直连组（设置里「无线方式」选了直连）。 */
+        val directGroup: Boolean = false,
         /** 这次不开本地热点，用车主已经打开的车机自带热点（设置里选了「车机自带热点」）。 */
         val carHotspot: CarHotspotSettings? = null,
     ) {
@@ -980,6 +990,9 @@ class WirelessController(
                     LocalHotspotOwner.get(app).create(events) { Log.i(TAG, "[$id] 热点：$it") }
                 }
             },
+            // 直连：不开热点、不动车机自己的 WiFi，所以也不排「恢复车机 WiFi」。
+            directFactory = { events -> WifiDirectGroupOwner(app, events) { Log.i(TAG, "[$id] 直连：$it") } },
+            useDirect = directGroup,
             results = results,
             onEvent = { event -> onWirelessEvent(this, event) },
             log = { Log.i(TAG, "[$id] $it") },

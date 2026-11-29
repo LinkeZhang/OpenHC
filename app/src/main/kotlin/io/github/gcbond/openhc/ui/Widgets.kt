@@ -238,11 +238,15 @@ internal fun appMark(context: Context): TextView {
     }
 }
 
-/** 卡片容器：圆角底 + 描边 + 内边距。 */
-internal fun cardBox(context: Context, content: LinearLayout): LinearLayout {
+/**
+ * 卡片容器：圆角底 + 描边 + 内边距。
+ * [centerVertically] 时内容在卡片里上下居中（首页撑满一屏时用，和 main 的 Hero 一样）。
+ */
+internal fun cardBox(context: Context, content: LinearLayout, centerVertically: Boolean = false): LinearLayout {
     val pad = if (compactPage) Dimens.CardPaddingCompact else Dimens.CardPadding
     return LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
+        if (centerVertically) gravity = Gravity.CENTER_VERTICAL
         background = context.roundedBackground(Palette.Card, Dimens.CardRadius, Palette.CardBorder)
         setPadding(context.dp(pad), context.dp(pad), context.dp(pad), context.dp(pad))
         addView(content, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
@@ -357,6 +361,132 @@ internal fun settingsGroup(
     inner.addView(body, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
     return inner
 }
+
+/** 大选项卡片里的一个选项：名称、一句话说明。 */
+internal class CardOption(val title: String, val text: String, val tag: String? = null)
+
+/** 选项卡片并排的最小内容宽（和 main 的 CARD_CHOICE_ACROSS_MIN 一致）。 */
+private const val CARD_CHOICE_ACROSS_MIN = 520f
+
+/**
+ * 组里的一行大选项（和 main 的 CardChoiceRow 对应）：名称、一句话，下面几张并排的选项卡片，
+ * 每张写名称和适合什么情况。内容不够宽时卡片竖着排。
+ *
+ * 选中的选项有自己的设置时（[detail] 对它返回内容），卡片下面接一块和选中卡片同色的面板，
+ * 表明这些设置属于它。[detail] 在每次重建时按选中项重新取。
+ */
+internal fun cardChoiceRow(
+    context: Context,
+    title: String,
+    options: List<CardOption>,
+    selected: Int,
+    description: String?,
+    detail: ((Int) -> View?)? = null,
+    onSelect: (Int) -> Unit,
+): View {
+    val inner = context.column()
+    inner.addView(context.textView(title, sizeSp = UiType.rowTitle(compactPage), color = Palette.Text))
+    if (description != null) {
+        inner.addView(
+            context.textView(description, sizeSp = UiType.rowSummary(compactPage), color = Palette.Muted).apply {
+                setPadding(0, context.dp(3f), 0, 0)
+            },
+        )
+    }
+
+    val cards = options.mapIndexed { index, option ->
+        optionCard(context, option, index == selected) { if (index != selected) onSelect(index) }
+    }
+    val widthDp = context.resources.displayMetrics.widthPixels / context.resources.displayMetrics.density
+    val across = widthDp >= CARD_CHOICE_ACROSS_MIN
+    val holder = if (across) {
+        context.row().apply {
+            cards.forEachIndexed { index, card ->
+                addView(card, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    if (index > 0) leftMargin = context.dp(12f)
+                })
+            }
+        }
+    } else {
+        context.column().apply {
+            cards.forEachIndexed { index, card ->
+                addView(card, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    if (index > 0) topMargin = context.dp(8f)
+                })
+            }
+        }
+    }
+    inner.addView(holder, LinearLayout.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+    ).apply { topMargin = context.dp(if (compactPage) 8f else 12f) })
+
+    detail?.invoke(selected)?.let { panel ->
+        inner.addView(
+            LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                background = context.roundedBackground(Palette.Tint, 14f)
+                setPadding(0, 0, 0, 0)
+                addView(panel, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = context.dp(6f)
+            },
+        )
+    }
+    // 行内边距和 settingsRow 一致：自绘的行（分段选择、地址、声道等）文字左边界才对得上。
+    return inner.apply { rowPadding(context) }
+}
+
+/** 一张选项卡片：名称 +（可选）小标签 + 一句话；选中的用主色描边、浅蓝底。 */
+private fun optionCard(context: Context, option: CardOption, selected: Boolean, onClick: () -> Unit): LinearLayout =
+    LinearLayout(context).apply {
+        orientation = LinearLayout.VERTICAL
+        background = if (selected) {
+            context.roundedBackground(Palette.Tint, 14f, Palette.On, 2f)
+        } else {
+            context.roundedBackground(0x00000000, 14f, Palette.SwitchOff, 2f)
+        }
+        setPadding(
+            context.dp(14f),
+            context.dp(if (compactPage) 10f else 14f),
+            context.dp(14f),
+            context.dp(if (compactPage) 10f else 14f),
+        )
+        isClickable = true
+        isFocusable = true
+        setOnClickListener { onClick() }
+
+        val head = context.row()
+        head.addView(
+            context.textView(option.title, sizeSp = UiType.rowTitle(compactPage), color = Palette.Text, bold = selected),
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
+        )
+        if (option.tag != null) {
+            head.addView(
+                context.textView(option.tag, sizeSp = UiType.footer(compactPage), color = Palette.Text2).apply {
+                    gravity = Gravity.CENTER
+                    background = context.roundedBackground(Palette.Button, 8f)
+                    setPadding(context.dp(8f), context.dp(2f), context.dp(8f), context.dp(2f))
+                },
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    leftMargin = context.dp(8f)
+                },
+            )
+        }
+        addView(head, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        addView(
+            context.textView(option.text, sizeSp = UiType.rowSummary(compactPage), color = Palette.Muted).apply {
+                setPadding(0, context.dp(4f), 0, 0)
+            },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT),
+        )
+    }
+
+/** 选项面板里的一行说明：[warn] 时琥珀色；否则普通说明色。 */
+internal fun detailNote(context: Context, text: String, warn: Boolean = false): TextView =
+    context.textView(text, sizeSp = UiType.rowNote(compactPage), color = if (warn) Palette.Warn else Palette.Muted).apply {
+        setPadding(context.dp(14f), context.dp(10f), context.dp(14f), context.dp(10f))
+    }
 
 /** 分组里行与行之间的细线（左侧缩进，和 main 一样）。 */
 internal fun divider(context: Context): View = View(context).apply {

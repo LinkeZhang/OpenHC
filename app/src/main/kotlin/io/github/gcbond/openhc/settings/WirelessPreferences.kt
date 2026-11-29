@@ -29,8 +29,20 @@ class WirelessPreferences(context: Context) {
         set(value) = prefs.edit { putBoolean(KEY_CONNECT_ON_BLUETOOTH, value) }
 
     /**
+     * 无线方式选「WiFi 直连」（默认关，即车机开热点；试验）：手机认证通过后车机建 WiFi 直连组让手机加入、不开本地热点，
+     * 优先 5 GHz。下一次无线连接生效（见 [usesWifiDirect]）。
+     */
+    var wifiDirect: Boolean
+        get() = prefs.getBoolean(KEY_WIFI_DIRECT, false)
+        set(value) = prefs.edit { putBoolean(KEY_WIFI_DIRECT, value) }
+
+    /** 下一次无线连接真的走 WiFi 直连：选了直连（没选车机自带热点），而且系统支持（[wifiDirectSupported]）。 */
+    val usesWifiDirect: Boolean get() = wifiDirect && !carHotspot && wifiDirectSupported
+
+    /**
      * 无线方式选「车机自带热点」（试验，默认关）：车主先在车机设置里打开车机自带的热点，OpenHC 不开本地热点，
      * 用车主填的热点名、密码和频段（[carHotspotSettings]）。安卓 4.x～7.x 上反射开热点成功率低，走这条路最稳。
+     * 和 [wifiDirect] 二选一，设置页保证只开一个。
      */
     var carHotspot: Boolean
         get() = prefs.getBoolean(KEY_CAR_HOTSPOT, false)
@@ -123,6 +135,14 @@ class WirelessPreferences(context: Context) {
 
         /** 「连成功过的手机」最多记几台。 */
         const val MAX_KNOWN_PHONES = 5
+
+        /**
+         * 系统支持「WiFi 直连」这种无线方式。安卓 10 起有公开的「按频率建组」接口；安卓 6～9 靠系统内部的设信道接口，
+         * 有的车机不认，建组时会明说（见 WifiDirectGroupOwner）。安卓 4.x 上 WifiP2pManager 也有（API 14 起），
+         * 同样交给运行时去试，建不起来时按没建成报。
+         */
+        val wifiDirectSupported: Boolean get() = true
+        private const val KEY_WIFI_DIRECT = "wifi_direct"
         private const val KEY_REPUBLISH_SECONDS = "debug_beacon_republish_seconds"
         private const val KEY_RANDOM_ADDRESS = "debug_beacon_random_address"
         private const val KEY_GATT = "debug_beacon_gatt"

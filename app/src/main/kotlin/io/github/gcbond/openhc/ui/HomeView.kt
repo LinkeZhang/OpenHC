@@ -42,6 +42,8 @@ internal class WirelessActions(
     val onOpenWriteSettings: () -> Unit = {},
     val onEnableBluetooth: () -> Unit,
     val onResetTrustStore: () -> Unit,
+    /** 扫码卡片右上角的快捷切换：在「车机开热点」和「5 GHz 直连」之间换（改设置并重画）。 */
+    val onSwitchWirelessMode: (Boolean) -> Unit = {},
 )
 
 /** 二维码外面补的白边占边长的比例（约 2 个模块）。 */
@@ -83,16 +85,25 @@ internal class HomeView(context: Context) : ScrollView(context) {
         // 设置是在设置页里改的，回到首页时重新读，拿到的都是新值。
         val wiredOnly = prefs.wiredOnly
         val carHotspot = prefs.carHotspot
+        val wifiDirect = prefs.usesWifiDirect
         val widthDp = resources.displayMetrics.widthPixels / resources.displayMetrics.density
         val heightDp = resources.displayMetrics.heightPixels / resources.displayMetrics.density
         compactPage = heightDp < Dimens.CompactHeight
         val compact = compactPage
-        val side = context.dp(if (widthDp >= Dimens.WIDE_PAGE_MIN) Dimens.PageSide else Dimens.PageSideNarrow)
+        val sideDp = if (widthDp >= Dimens.WIDE_PAGE_MIN) Dimens.PageSide else Dimens.PageSideNarrow
+        val side = context.dp(sideDp)
+        // 和 main 一样：内容够宽、或者竖屏够高时，连接卡片撑满剩下的高度（内容在卡片里上下居中）；
+        // 否则（窄横屏）整页滚动。不撑满的话首页下半屏全是空的，看着比 main 局促。
+        val wide = widthDp - sideDp * 2 >= WAY_TILE_MIN
+        val fill = wide || heightDp >= widthDp
         val wiredState = wired.withoutIdentityNotice()
 
         root.removeAllViews()
         setBackgroundColor(Palette.Background)
         root.setPadding(side, 0, side, 0)
+        root.layoutParams = (root.layoutParams as? ViewGroup.LayoutParams)?.apply {
+            height = if (fill) ViewGroup.LayoutParams.MATCH_PARENT else ViewGroup.LayoutParams.WRAP_CONTENT
+        } ?: ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
 
         root.addView(
             topBar(
@@ -117,8 +128,12 @@ internal class HomeView(context: Context) : ScrollView(context) {
             })
         }
         root.addView(
-            connectCard(wiredState, wireless, identityLoaded, wiredOnly, carHotspot, actions, wirelessActions, onShowProjection),
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            connectCard(wiredState, wireless, identityLoaded, wiredOnly, carHotspot, wifiDirect, actions, wirelessActions, onShowProjection, fill),
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                if (fill) 0 else ViewGroup.LayoutParams.WRAP_CONTENT,
+                if (fill) 1f else 0f,
+            ).apply {
                 topMargin = context.dp(if (compact) 12f else 20f)
                 bottomMargin = context.dp(if (compact) 8f else 12f)
             },
@@ -239,9 +254,11 @@ internal class HomeView(context: Context) : ScrollView(context) {
         identityLoaded: Boolean,
         wiredOnly: Boolean,
         carHotspot: Boolean,
+        wifiDirect: Boolean,
         actions: HomeActions,
         wirelessActions: WirelessActions,
         onShowProjection: () -> Unit,
+        fill: Boolean,
     ): View {
         val inner = context.column().apply { gravity = Gravity.CENTER_HORIZONTAL }
         when {
@@ -269,16 +286,16 @@ internal class HomeView(context: Context) : ScrollView(context) {
             }
             else -> {
                 // 空闲：「开始连接」紧跟在两种连法下面，说明放最后（按钮要显眼）。
-                inner.addView(ways(wiredOnly, carHotspot))
+                inner.addView(ways(wiredOnly, carHotspot, wifiDirect, wirelessActions))
                 inner.addView(spacerV(if (compactPage) 14f else 24f))
                 centered {
                     inner.addView(buttonRow(idleButtons(wired, wireless, identityLoaded, wiredOnly, actions, wirelessActions)))
                     inner.addView(spacerV(if (compactPage) 7f else 12f))
-                    idleLines(inner, wireless, wiredOnly, carHotspot)
+                    idleLines(inner, wireless, wiredOnly, carHotspot, wifiDirect)
                 }
             }
         }
-        return cardBox(context, inner)
+        return cardBox(context, inner, centerVertically = fill)
     }
 
     /** 把后面往卡片里加的内容整体按居中排（状态页居中，宽屏等扫码时右栏靠左）。 */
@@ -310,16 +327,24 @@ internal class HomeView(context: Context) : ScrollView(context) {
 
     /**
      * 空闲：两种连法并排（窄屏上下排；开着「只用数据线连接」时只有插线）。
-     * 本分支没有 WiFi Direct，扫码卡片右上角不放切换。
+     * 扫码那张卡片右上角有个切换图标，点一下在「车机开热点」和「5 GHz 直连」之间换，只换标题；
+     * 卡片里的说明两种模式共用一条，切换后卡片高度不会变，模式相关的提示放在卡片下方。
+     * 「车机自带热点」是车主自己配的，不给一键切换顶掉。
      */
-    private fun ways(wiredOnly: Boolean, carHotspot: Boolean): View {
+    private fun ways(wiredOnly: Boolean, carHotspot: Boolean, wifiDirect: Boolean, actions: WirelessActions): View {
         val wide = resources.displayMetrics.widthPixels / resources.displayMetrics.density - 2 * Dimens.PageSide >= WAY_TILE_MIN
-        fun scanTile(): LinearLayout = wayTile(
+        val showSwitch = !wiredOnly && !carHotspot
+        fun scanTile(): View = wayTile(
             Glyphs.Wifi,
-            context.getString(R.string.home_scan_title_hotspot),
+            context.getString(if (wifiDirect) R.string.home_scan_title_direct else R.string.home_scan_title_hotspot),
             context.getString(R.string.home_scan_text),
+            switch = if (showSwitch) {
+                { actions.onSwitchWirelessMode(!wifiDirect) }
+            } else {
+                null
+            },
         )
-        fun cableTile(): LinearLayout = wayTile(
+        fun cableTile(): View = wayTile(
             Glyphs.Plug,
             context.getString(R.string.home_way_cable_title),
             context.getString(if (wiredOnly) R.string.home_way_cable_text_only else R.string.home_way_cable_text),
@@ -328,12 +353,26 @@ internal class HomeView(context: Context) : ScrollView(context) {
             wiredOnly -> cableTile().apply {
                 layoutParams = LinearLayout.LayoutParams(context.dp(WAY_TILE_MAX), ViewGroup.LayoutParams.WRAP_CONTENT)
             }
+            // 并排：两张卡片加起来最宽 WAY_TILE_MAX * 2 + 20（和 main 一样），居中，别在宽屏上拉成一整条。
             wide -> LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 // 高度都用 wrap_content：外层容器高度按内容算，子视图 MATCH_PARENT 会塌成 0。
                 addView(scanTile(), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
                 addView(spacerH(20f))
                 addView(cableTile(), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            }.let { row ->
+                // 外面套一层把宽度收到 WAY_TILE_MAX * 2 + 20 以内并居中。
+                LinearLayout(context).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_HORIZONTAL
+                    addView(row, LinearLayout.LayoutParams(
+                        minOf(
+                            context.dp(WAY_TILE_MAX * 2 + 20f),
+                            resources.displayMetrics.widthPixels - 2 * context.dp(Dimens.PageSide),
+                        ),
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ))
+                }
             }
             else -> context.column().apply {
                 addView(scanTile(), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
@@ -344,10 +383,13 @@ internal class HomeView(context: Context) : ScrollView(context) {
         }
     }
 
-    /** 一种连法：上面大图标，下面名称和一句话，居中。 */
-    private fun wayTile(glyph: String, title: String, text: String): LinearLayout {
+    /**
+     * 一种连法：上面大图标，下面名称和一句话，居中。[switch] 不为空时摆在卡片右上角
+     * （扫码那张卡片用它切换热点 / 直连），点它不触发卡片本身的其他行为。
+     */
+    private fun wayTile(glyph: String, title: String, text: String, switch: (() -> Unit)? = null): View {
         val padV = if (compactPage) 16 else 24
-        return LinearLayout(context).apply {
+        val tile = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
             background = context.roundedBackground(Palette.SegmentBackground, 18f)
@@ -368,18 +410,59 @@ internal class HomeView(context: Context) : ScrollView(context) {
                 LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT),
             )
         }
+        if (switch == null) return tile
+        // 右上角一个圈起来的互换图标，压在卡片上。
+        val side = if (compactPage) 40 else 44
+        val button = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            background = context.roundedBackground(Palette.Tint, side / 2f)
+            addView(IconView(context, Glyphs.Swap, Palette.Accent, context.dp(side * 0.5f)))
+            isClickable = true
+            isFocusable = true
+            contentDescription = context.getString(
+                if (title == context.getString(R.string.home_scan_title_direct)) {
+                    R.string.home_scan_switch_to_hotspot
+                } else {
+                    R.string.home_scan_switch_to_direct
+                },
+            )
+            setOnClickListener { switch() }
+        }
+        return android.widget.FrameLayout(context).apply {
+            addView(tile, android.widget.FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            ))
+            addView(button, android.widget.FrameLayout.LayoutParams(context.dp(side.toFloat()), context.dp(side.toFloat()), Gravity.TOP or Gravity.END).apply {
+                val m = if (compactPage) 8 else 10
+                setMargins(0, context.dp(m.toFloat()), context.dp(m.toFloat()), 0)
+            })
+        }
     }
 
     /**
      * 空闲时的小字：车机蓝牙和无线方式，自动连接的情况（只是说明的那些）。要处理的事在上方提示条里。
-     * 本分支没有 WiFi Direct，补的提示是「鸿蒙 2.0 的手机只能用直连模式」那条 —— 直连用不了，说明插线。
+     * 扫码卡片有切换（热点 / 直连）时，在这里补一句这个模式适合谁：热点模式下用琥珀色提醒鸿蒙 2.0 的手机只能用直连。
      */
-    private fun idleLines(inner: LinearLayout, wireless: WirelessUiState, wiredOnly: Boolean, carHotspot: Boolean) {
+    private fun idleLines(
+        inner: LinearLayout,
+        wireless: WirelessUiState,
+        wiredOnly: Boolean,
+        carHotspot: Boolean,
+        wifiDirect: Boolean,
+    ) {
         if (wiredOnly) {
             inner.addView(line(context.getString(R.string.home_connect_wired_only_note), Palette.Muted))
         } else {
-            inner.addView(line(context.getString(R.string.wireless_tagline) + " " + wirelessNetworkText(context, wireless), Palette.Muted))
-            if (!carHotspot) inner.addView(line(context.getString(R.string.home_scan_no_direct_note), Palette.Warn))
+            inner.addView(line(context.getString(R.string.wireless_tagline) + " " + wirelessNetworkText(context, wireless, wifiDirect), Palette.Muted))
+            if (!carHotspot) {
+                inner.addView(
+                    line(
+                        context.getString(if (wifiDirect) R.string.home_scan_direct_note else R.string.home_scan_hotspot_note),
+                        if (wifiDirect) Palette.Muted else Palette.Warn,
+                    ),
+                )
+            }
             wireless.autoHold?.takeUnless { it.needsAction() }?.let { wirelessAutoHoldText(context, it) }
                 ?.let { inner.addView(line(it, Palette.Muted)) }
         }

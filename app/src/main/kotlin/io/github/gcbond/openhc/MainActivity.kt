@@ -194,6 +194,13 @@ class MainActivity : Activity() {
                 onOpenWriteSettings = { wirelessStart.openWriteSettings() },
                 onEnableBluetooth = { wirelessStart.requestEnableBluetooth() },
                 onResetTrustStore = { wireless.resetTrustStoreAndStart() },
+                // 首页扫码卡片右上角的快捷切换：改设置（车机自带热点是车主配的，切过去就当没选它）再重画。
+                onSwitchWirelessMode = { direct ->
+                    val prefs = io.github.gcbond.openhc.settings.WirelessPreferences(this)
+                    prefs.wifiDirect = direct
+                    prefs.carHotspot = false
+                    renderCurrent()
+                },
             ),
             onShowProjection = {
                 if (wired.phase == Phase.PROJECTING) {

@@ -33,7 +33,7 @@ internal fun wirelessPhaseTitle(context: Context, state: WirelessUiState): Strin
 internal fun wirelessHint(context: Context, state: WirelessUiState): String {
     // 车机主动回连、手机要求输码：说清「在手机上输下面这个码」，比「正在配对…」有用。
     if (state.awaitingPinEntry) return context.getString(R.string.wireless_hint_enter_pin_on_phone)
-    state.step?.let { return context.getString(stepHint(context, it)) }
+    state.step?.let { return context.getString(stepHint(context, it, state.direct)) }
     return when (state.phase) {
         WirelessPhase.IDLE -> context.getString(R.string.wireless_hint_idle)
         WirelessPhase.PREPARING -> context.getString(R.string.wireless_hint_preparing)
@@ -55,15 +55,19 @@ internal fun wirelessHint(context: Context, state: WirelessUiState): String {
     }
 }
 
-private fun stepHint(context: Context, step: WirelessStep): Int = when (step) {
+/** [direct]：这次手机加入的是 WiFi 直连组，WiFi 那几步换成直连的说法。 */
+private fun stepHint(context: Context, step: WirelessStep, direct: Boolean): Int = when (step) {
     WirelessStep.BLUETOOTH_HANDSHAKE -> R.string.wireless_hint_bt_handshake
     WirelessStep.WAITING_AUTH -> R.string.wireless_hint_waiting_auth
     WirelessStep.CONFIRM_ON_PHONE -> R.string.wireless_hint_confirm_on_phone
     WirelessStep.AUTH_PAIRING -> R.string.wireless_hint_auth_pairing
     WirelessStep.AUTH_TRUSTED -> R.string.wireless_hint_auth_trusted
-    WirelessStep.NEGOTIATING_WIFI -> R.string.wireless_hint_negotiating_hotspot
-    WirelessStep.SENDING_NETWORK -> R.string.wireless_hint_sending_hotspot
-    WirelessStep.WAITING_PHONE_JOIN -> R.string.wireless_hint_waiting_join_hotspot
+    WirelessStep.NEGOTIATING_WIFI ->
+        if (direct) R.string.wireless_hint_negotiating_direct else R.string.wireless_hint_negotiating_hotspot
+    WirelessStep.SENDING_NETWORK ->
+        if (direct) R.string.wireless_hint_sending_direct else R.string.wireless_hint_sending_hotspot
+    WirelessStep.WAITING_PHONE_JOIN ->
+        if (direct) R.string.wireless_hint_waiting_join_direct else R.string.wireless_hint_waiting_join_hotspot
     WirelessStep.WIFI_HANDSHAKE -> R.string.wireless_hint_wifi_handshake
     WirelessStep.DEVICE_SESSION -> R.string.wireless_hint_device_session
     WirelessStep.WAITING_PROJECTION -> R.string.wireless_hint_waiting_projection
@@ -88,7 +92,7 @@ internal fun wirelessNoticeText(context: Context, notice: WirelessNotice): Strin
     is WirelessNotice.TrustStoreCorrupt -> context.getString(R.string.notice_trust_corrupt, notice.reason)
     is WirelessNotice.TrustStoreUnavailable -> context.getString(R.string.notice_trust_unavailable, notice.reason)
     is WirelessNotice.StartFailed -> context.getString(R.string.notice_start_failed, notice.reason)
-    is WirelessNotice.Ended -> endedText(context, notice.cause)
+    is WirelessNotice.Ended -> endedText(context, notice.cause, notice.direct)
 }
 
 private fun permissionNames(context: Context, permissions: List<String>): String {
@@ -104,20 +108,20 @@ private fun permissionNames(context: Context, permissions: List<String>): String
     return names.joinToString(context.getString(R.string.wireless_perm_list_separator))
 }
 
-private fun endedText(context: Context, cause: WirelessEndCause): String {
+private fun endedText(context: Context, cause: WirelessEndCause, direct: Boolean): String {
     val reason = (cause as? WirelessEndCause.Session)?.reason
     // WiFi 段的结束与有线相同，沿用有线的说法。
     if (reason is WirelessEndReason.Wired) return noticeText(context, Notice.Ended(EndCause.Session(reason.reason)))
     val text = when (cause) {
         WirelessEndCause.UserStop -> context.getString(R.string.end_user_stop)
         is WirelessEndCause.Failure -> context.getString(R.string.end_failure, cause.message)
-        is WirelessEndCause.Session -> wirelessEndText(context, cause.reason)
+        is WirelessEndCause.Session -> wirelessEndText(context, cause.reason, direct)
     }
     return context.getString(R.string.wireless_notice_ended, text)
 }
 
 /** 常见原因给一句好懂的话；会话层自带的说明已经是中文、不含密钥和设备标识，放在括号里。 */
-private fun wirelessEndText(context: Context, reason: WirelessEndReason): String = when (reason) {
+private fun wirelessEndText(context: Context, reason: WirelessEndReason, direct: Boolean): String = when (reason) {
     WirelessEndReason.LocalStop -> context.getString(R.string.end_user_stop)
     is WirelessEndReason.Wired -> reason.toString()
     is WirelessEndReason.AuthFailed -> when (reason.failure) {
@@ -134,8 +138,10 @@ private fun wirelessEndText(context: Context, reason: WirelessEndReason): String
             SessionStep.BLUETOOTH -> R.string.wireless_end_step_bluetooth
             SessionStep.AUTH -> R.string.wireless_end_step_auth
             SessionStep.NEGOTIATION -> R.string.wireless_end_step_negotiation
-            SessionStep.WIFI_NETWORK -> R.string.wireless_end_step_hotspot
-            SessionStep.PHONE_JOIN -> R.string.wireless_end_step_join_hotspot
+            SessionStep.WIFI_NETWORK ->
+                if (direct) R.string.wireless_end_step_direct else R.string.wireless_end_step_hotspot
+            SessionStep.PHONE_JOIN ->
+                if (direct) R.string.wireless_end_step_join_direct else R.string.wireless_end_step_join_hotspot
         },
         reason.detail,
     )
@@ -190,14 +196,18 @@ internal fun AutoHold.needsAction(): Boolean = when (this) {
 }
 
 /**
- * 这次用的无线方式（首页小字）。本分支只有「车机开热点」和「车机自带热点」两种：
- * 没有 WiFi Direct（5 GHz 直连）的后端。
+ * 这次用的无线方式（首页小字）：车机开热点、5 GHz 直连，或者车机自带热点。
+ * 直连按这次连接实际用的（进行中）或设置（空闲时）；[directOverride] 给首页的快捷切换用
+ * （设置不是可观察状态，切换后要立刻反映到这句说明上）。
  */
-internal fun wirelessNetworkText(context: Context, state: WirelessUiState): String {
+internal fun wirelessNetworkText(context: Context, state: WirelessUiState, directOverride: Boolean? = null): String {
     val prefs = io.github.gcbond.openhc.settings.WirelessPreferences(context)
-    return if (prefs.carHotspot) {
-        context.getString(R.string.wireless_network_line_car)
-    } else {
-        context.getString(R.string.wireless_network_line)
-    }
+    val direct = if (state.active) state.direct else (directOverride ?: prefs.usesWifiDirect)
+    return context.getString(
+        when {
+            direct -> R.string.wireless_network_line_direct
+            prefs.carHotspot -> R.string.wireless_network_line_car
+            else -> R.string.wireless_network_line
+        },
+    )
 }

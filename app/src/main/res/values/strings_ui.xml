@@ -10,8 +10,13 @@
     <string name="home_way_cable_text">数据线插到车机的 USB 口就连，优先走有线</string>
     <string name="home_way_cable_text_only">用数据线把华为手机插到车机的 USB 口，插上就会连接</string>
     <string name="home_banner_open_settings">去设置</string>
-    <!-- 本分支没有 WiFi Direct（5 GHz 直连）：热点模式是唯一的无线方式，鸿蒙 2.0 的手机用不了时提示插线 -->
-    <string name="home_scan_no_direct_note">鸿蒙 2.0 的手机（HiCar 13 / 14）只能直连，这个版本用不了，请插数据线。</string>
+    <!-- 扫码卡片右上角的切换：点一下在「车机开热点」和「5 GHz 直连」之间换，卡片标题跟着变；
+         卡片里的说明两种模式共用一条（免得切换后卡片高度变），模式相关的提示放在卡片下方 -->
+    <string name="home_scan_title_direct">扫码连接（直连）</string>
+    <string name="home_scan_switch_to_direct">切换到 WiFi 直连</string>
+    <string name="home_scan_switch_to_hotspot">切换回车机开热点</string>
+    <string name="home_scan_hotspot_note">鸿蒙 2.0 的手机（HiCar 13 / 14）只能用直连模式，连不上就点右上角切过去。</string>
+    <string name="home_scan_direct_note">鸿蒙 2.0 的手机用这个模式；鸿蒙 NEXT / 4.x 的手机两种都能用，连不上就切回热点。</string>
     <string name="home_pin_description">连接码 %1$s</string>
     <string name="home_mode">当前模式：%1$s</string>
     <string name="home_mode_both">无线 + 有线</string>

@@ -82,7 +82,9 @@ internal class IconView(context: Context) : View(context) {
         if (side <= 0f) return
         val scale = side / GLYPH_CANVAS
         paint.color = tint
-        paint.strokeWidth = GLYPH_STROKE * scale
+        // 线宽在缩放后的坐标系里给：canvas 已经 scale 过一次，这里再乘 scale 会变成 scale²，
+        // 大图标（首页 72dp 方块里的图标）线就粗得发糊，和 main 的观感对不上。
+        paint.strokeWidth = GLYPH_STROKE
         canvas.save()
         canvas.scale(scale, scale)
         canvas.drawPath(p, paint)

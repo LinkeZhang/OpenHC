@@ -389,7 +389,8 @@ internal class SettingsView(context: Context) : ScrollView(context) {
         inner.addView(segmented(context, options, selected, onSelect), LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
         ).apply { topMargin = context.dp(8f) })
-        return inner.apply { setPadding(0, context.dp(8f), 0, context.dp(8f)) }
+        // 行内边距和 settingsRow 一致：自绘的行（分段选择、地址、声道等）文字左边界才对得上。
+        return inner.apply { rowPadding(context) }
     }
 
     // ---------- 方向盘按键 ----------
@@ -471,90 +472,123 @@ internal class SettingsView(context: Context) : ScrollView(context) {
             rebuild()
         }
 
-        // 用「车机自带热点」。
-        rows += carHotspotRow(wirelessPrefs, rebuild)
+        // 无线方式：车机开热点 / 5 GHz 直连 / 车机自带热点（三选，和 main 一致）。
+        rows += wirelessModeRow(wirelessPrefs, rebuild)
 
         return settingsGroup(context, context.getString(R.string.settings_group_connection), showTitle = !railMode, rows = rows)
     }
 
     /**
-     * 车机自带热点：开关 + 热点名 / 密码 / 频段。开着时 OpenHC 不再自己开热点，用车主在车机设置里开好的那个。
-     * 安卓 4.x～7.x 上反射调 setWifiApEnabled 成功率低，这条路最稳。
+     * 无线方式（和 main 的三选卡片一致）：车机开热点 / 5 GHz 直连 / 车机自带热点。三项互斥，选中的那一项
+     * 下面展开它自己的设置。下次无线连接生效。
      */
-    private fun carHotspotRow(wirelessPrefs: WirelessPreferences, rebuild: () -> Unit): View {
-        val enabled = wirelessPrefs.carHotspot
-        val inner = context.column()
-
-        val toggle = PillSwitchView(context).apply {
-            isChecked = enabled
-            setOnCheckedChange { value ->
-                wirelessPrefs.carHotspot = value
-                rebuild()
-            }
+    private fun wirelessModeRow(wirelessPrefs: WirelessPreferences, rebuild: () -> Unit): View {
+        val selected = when {
+            wirelessPrefs.carHotspot -> 2
+            wirelessPrefs.wifiDirect -> 1
+            else -> 0
         }
-        inner.addView(
-            settingsRow(
-                context,
-                context.getString(R.string.settings_car_hotspot),
-                context.getString(R.string.settings_car_hotspot_hint),
-                toggle,
+        val options = listOf(
+            CardOption(
+                context.getString(R.string.settings_wireless_mode_hotspot),
+                context.getString(R.string.settings_wireless_mode_hotspot_text),
+            ),
+            CardOption(
+                context.getString(R.string.settings_wireless_mode_direct),
+                context.getString(R.string.settings_wireless_mode_direct_text),
+                tag = context.getString(R.string.settings_tag_experimental),
+            ),
+            CardOption(
+                context.getString(R.string.settings_wireless_mode_car),
+                context.getString(R.string.settings_wireless_mode_car_text),
+                tag = context.getString(R.string.settings_tag_experimental),
             ),
         )
-
-        if (enabled) {
-            val nameInput = EditText(context).apply {
-                hint = context.getString(R.string.settings_car_hotspot_name)
-                setText(wirelessPrefs.carHotspotName)
-                inputType = InputType.TYPE_CLASS_TEXT
-                setSingleLine(true)
-                setTextColor(Palette.Text)
-                setHintTextColor(Palette.Muted)
-            }
-            val passwordInput = EditText(context).apply {
-                hint = context.getString(R.string.settings_car_hotspot_password)
-                setText(wirelessPrefs.carHotspotPassword)
-                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-                setSingleLine(true)
-                setTextColor(Palette.Text)
-                setHintTextColor(Palette.Muted)
-            }
-            inner.addView(nameInput, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = context.dp(8f)
-            })
-            inner.addView(passwordInput, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = context.dp(6f)
-            })
-
-            val saveRow = context.row()
-            saveRow.addView(actionButton(context, context.getString(R.string.settings_car_hotspot_save)) {
-                val name = nameInput.text.toString().trim()
-                val password = passwordInput.text.toString()
-                if (name.isEmpty() || password.isEmpty()) {
-                    Toast.makeText(context, R.string.settings_car_hotspot_save, Toast.LENGTH_SHORT).show()
-                } else {
-                    wirelessPrefs.carHotspotName = name
-                    wirelessPrefs.carHotspotPassword = password
-                    Toast.makeText(context, R.string.settings_car_hotspot_saved, Toast.LENGTH_SHORT).show()
-                    rebuild()
+        return cardChoiceRow(
+            context = context,
+            title = context.getString(R.string.settings_wireless_mode),
+            options = options,
+            selected = selected,
+            description = context.getString(R.string.settings_wireless_mode_hint),
+            detail = { index ->
+                when (index) {
+                    1 -> detailNote(context, context.getString(R.string.settings_wireless_mode_direct_note))
+                    2 -> carHotspotFields(wirelessPrefs, rebuild)
+                    else -> null
                 }
-            })
-            inner.addView(saveRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = context.dp(8f)
-            })
-
-            inner.addView(
-                switchRow(
-                    context,
-                    context.getString(R.string.settings_car_hotspot_5g),
-                    null,
-                    wirelessPrefs.carHotspotFiveGhz,
-                ) { value -> wirelessPrefs.carHotspotFiveGhz = value },
-                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    topMargin = context.dp(6f)
-                },
-            )
+            },
+        ) { index ->
+            // 三项互斥：选一个就把另外两个关掉。
+            wirelessPrefs.wifiDirect = index == 1
+            wirelessPrefs.carHotspot = index == 2
+            rebuild()
         }
-        return inner.apply { setPadding(0, context.dp(8f), 0, context.dp(8f)) }
+    }
+
+    /**
+     * 「车机自带热点」选中时展开的设置：热点名 / 密码 / 频段。开着这一项时 OpenHC 不再自己开热点，
+     * 用车主在车机设置里开好的那个。安卓 4.x～7.x 上反射调 setWifiApEnabled 成功率低，这条路最稳。
+     */
+    private fun carHotspotFields(wirelessPrefs: WirelessPreferences, rebuild: () -> Unit): View {
+        val inner = context.column()
+        inner.addView(detailNote(context, context.getString(R.string.settings_wireless_mode_car_note)))
+
+        val nameInput = EditText(context).apply {
+            hint = context.getString(R.string.settings_car_hotspot_name)
+            setText(wirelessPrefs.carHotspotName)
+            inputType = InputType.TYPE_CLASS_TEXT
+            setSingleLine(true)
+            setTextColor(Palette.Text)
+            setHintTextColor(Palette.Muted)
+        }
+        val passwordInput = EditText(context).apply {
+            hint = context.getString(R.string.settings_car_hotspot_password)
+            setText(wirelessPrefs.carHotspotPassword)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            setSingleLine(true)
+            setTextColor(Palette.Text)
+            setHintTextColor(Palette.Muted)
+        }
+        inner.addView(nameInput, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            leftMargin = context.dp(14f)
+            rightMargin = context.dp(14f)
+        })
+        inner.addView(passwordInput, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            leftMargin = context.dp(14f)
+            rightMargin = context.dp(14f)
+            topMargin = context.dp(6f)
+        })
+
+        val saveRow = context.row()
+        saveRow.addView(actionButton(context, context.getString(R.string.settings_car_hotspot_save)) {
+            val name = nameInput.text.toString().trim()
+            val password = passwordInput.text.toString()
+            if (name.isEmpty() || password.isEmpty()) {
+                Toast.makeText(context, R.string.settings_car_hotspot_save, Toast.LENGTH_SHORT).show()
+            } else {
+                wirelessPrefs.carHotspotName = name
+                wirelessPrefs.carHotspotPassword = password
+                Toast.makeText(context, R.string.settings_car_hotspot_saved, Toast.LENGTH_SHORT).show()
+                rebuild()
+            }
+        })
+        inner.addView(saveRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            leftMargin = context.dp(14f)
+            topMargin = context.dp(8f)
+        })
+
+        inner.addView(
+            switchRow(
+                context,
+                context.getString(R.string.settings_car_hotspot_5g),
+                null,
+                wirelessPrefs.carHotspotFiveGhz,
+            ) { value -> wirelessPrefs.carHotspotFiveGhz = value },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = context.dp(6f)
+            },
+        )
+        return inner
     }
 
     /** 车机蓝牙地址：显示当前值 + 来源；点开展开手动填写、保存、清除、自动读取。 */
@@ -636,7 +670,8 @@ internal class SettingsView(context: Context) : ScrollView(context) {
         inner.addView(buttonRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             topMargin = context.dp(8f)
         })
-        return inner.apply { setPadding(0, context.dp(8f), 0, context.dp(8f)) }
+        // 行内边距和 settingsRow 一致：自绘的行（分段选择、地址、声道等）文字左边界才对得上。
+        return inner.apply { rowPadding(context) }
     }
 
     /**
@@ -1040,7 +1075,8 @@ internal class SettingsView(context: Context) : ScrollView(context) {
         inner.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             topMargin = context.dp(8f)
         })
-        return inner.apply { setPadding(0, context.dp(8f), 0, context.dp(8f)) }
+        // 行内边距和 settingsRow 一致：自绘的行（分段选择、地址、声道等）文字左边界才对得上。
+        return inner.apply { rowPadding(context) }
     }
 
     private fun previewText(result: AudioPreview.Result): String = when {
