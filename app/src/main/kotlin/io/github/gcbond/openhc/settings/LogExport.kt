@@ -55,10 +55,17 @@ object LogExport {
      * 所以除了版本号，还要真的查一遍有没有应用能处理这个 intent。
      */
     fun canSaveToChosenFolder(context: Context? = null): Boolean {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.KITKAT) return false
+        if (!systemHasDocumentPicker(Build.VERSION.SDK_INT)) return false
         val ctx = context ?: return true
         return ctx.packageManager.resolveActivity(saveIntent(), 0) != null
     }
+
+    /**
+     * 光看版本号那一半判断：安卓 4.4（API 19）起才有 `ACTION_CREATE_DOCUMENT`。
+     *
+     * 单独拆出来是为了能脱离安卓运行时测（[canSaveToChosenFolder] 还要查包管理器，JVM 单测里跑不了）。
+     */
+    internal fun systemHasDocumentPicker(sdkInt: Int): Boolean = sdkInt >= Build.VERSION_CODES.KITKAT
 
     /**
      * 拉起「另存为」界面，让用户挑目录。返回 false 表示这个系统没有这个界面

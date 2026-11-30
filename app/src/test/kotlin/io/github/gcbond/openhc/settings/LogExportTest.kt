@@ -15,14 +15,14 @@ class LogExportTest {
     @Test
     fun kitkatAndNewerCanPickAFolder() {
         for (sdk in 19..36) {
-            assertTrue(LogExport.canSaveToChosenFolder(sdk), "安卓 API $sdk 应该有「另存为」界面")
+            assertTrue(LogExport.systemHasDocumentPicker(sdk), "安卓 API $sdk 应该有「另存为」界面")
         }
     }
 
     @Test
     fun olderSystemsWriteToExternalStorageInstead() {
         for (sdk in 16..18) {
-            assertEquals(false, LogExport.canSaveToChosenFolder(sdk), "安卓 API $sdk 没有「另存为」界面")
+            assertEquals(false, LogExport.systemHasDocumentPicker(sdk), "安卓 API $sdk 没有「另存为」界面")
         }
     }
 }

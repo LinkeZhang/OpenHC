@@ -51,10 +51,10 @@ android {
         // 所以 0.2.7 是 40207；0.2.8 是 40208；0.2.9 是 40209；0.2.10 是 40210；0.2.11 是 40211；
         // 跟到上游 0.3.0 是 40300。
         // 版本号只按「已正式发布（GitHub Release）的版本」递增一个：中间那些只打包、没发布的号不算数。
-        // 所以已发布过 40300（v-0.3.0-android4-v300）之后，这一版就是 40301 / 0.3.1-android4。
+        // 所以已发布过 40301（v-0.3.1-android4-v301）之后，这一版就是 40302 / 0.3.2-android4。
         // 主线继续在 3xx/4xx 段递增，两条线互不干扰。
-        versionCode = 40301
-        versionName = "0.3.1-android4"
+        versionCode = 40302
+        versionName = "0.3.2-android4"
         // 方法数超过 64K，安卓 4.x 要用 MultiDex 分包（5.0 起系统自带）。
         multiDexEnabled = true
     }
