@@ -1,5 +1,22 @@
 # 更新记录
 
+## 0.3.1-android4（2026-11-30，续）首页加「快速连接」：一键拨上次那台手机
+
+首页「开始连接」左边多了一个「快速连接」。它做的事和设置页「让车机连这台手机」完全一样——车机主动去连手机的
+蓝牙控制服务——区别只是不用手选：直接拨上次连成功的那台手机（`WirelessPreferences.lastPhone`）。开着「只用数据线
+连接」时不显示，和「开始连接」一样只在无线这条路出现。
+
+还没有用无线连成功过任何手机时，按钮照样在，点了只弹一句「先用『开始连接』扫码连一次，之后就能一键回连」，
+不会去拨一个不知道是谁的地址。按钮下面那行说明也会写出当前会拨哪台（蓝牙地址），连成功过一次以后才有。
+
+- 两个按钮并排各占一半宽：`pillButton` 自带 180/320dp 的 `minWidth`，直接排会叠起来超过卡片宽，窄屏上文字被挤成
+  竖排（第一次改完在 GM-W 上就是这样），所以这排单独按卡片可用宽算好宽度、把 `minWidth` 清掉。
+- 日志里区分来源：`WirelessStartFlow.reconnect(address, why)` 多一个 `why`，设置页触发写「设置页指定」，首页触发
+  写「首页快速连接」，排查时能看出这次是谁发起的。
+- `ui/HomeView.kt`：`WirelessActions.onQuickConnect`、`quickStartRow`、`idleButtons`/`idleLines` 多收一个 `lastPhone`。
+- `MainActivity.kt`：`quickConnect()` 取 `lastPhone`，没有就提示，有就走 `wirelessStart.reconnect(last, "首页快速连接")`。
+- `wireless/WirelessStartFlow.kt`：`reconnect` 增加 `why` 参数，`pendingReconnect` 改成带着它一起记。
+
 ## 0.3.1-android4（2026-11-30）修好安卓 4.2 车机点无线连接就闪退
 
 安卓 4.2（API 17）车机上点「开始连接」直接闪退，一个提示都没有。查到两个都是「用了 4.4 才有的接口」的问题，

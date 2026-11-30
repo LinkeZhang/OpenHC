@@ -201,6 +201,8 @@ class MainActivity : Activity() {
                     prefs.carHotspot = false
                     renderCurrent()
                 },
+                // 首页「快速连接」：和设置页「让车机连这台手机」同一个动作，只是不用手选——直接拨上次连成功的那台。
+                onQuickConnect = { quickConnect() },
             ),
             onShowProjection = {
                 if (wired.phase == Phase.PROJECTING) {
@@ -221,8 +223,23 @@ class MainActivity : Activity() {
         renderCurrent()
     }
 
-    /** 打开设置页：先记下「下次连接才生效」各项此刻的值，回来时对比。 */
-    private fun openSettings() {
+    /**
+     * 首页「快速连接」：和设置页「让车机连这台手机」走同一套（[WirelessStartFlow.reconnect]），
+     * 区别只是不用车主手选——直接拨上次连成功的那台手机。
+     *
+     * 还没连成功过任何手机时不拨：先提示用「开始连接」扫码连一次，之后这个按钮就有目标了。
+     */
+    private fun quickConnect() {
+        val last = WirelessPreferences(this).lastPhone
+        if (last == null) {
+            Toast.makeText(this, R.string.home_quick_connect_none, Toast.LENGTH_LONG).show()
+            return
+        }
+        Toast.makeText(this, getString(R.string.home_quick_connect_toast, last), Toast.LENGTH_LONG).show()
+        wirelessStart.reconnect(last, "首页快速连接")
+    }
+
+    /** 打开设置页：先记下「下次连接才生效」各项此刻的值，回来时对比。 */    private fun openSettings() {
         settingsOnEntry = pendingSettingsSnapshot()
         screen = Screen.SETTINGS
         renderCurrent()

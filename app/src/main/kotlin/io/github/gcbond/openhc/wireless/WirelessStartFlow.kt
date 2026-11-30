@@ -26,14 +26,14 @@ internal class WirelessStartFlow(
     private val settings by lazy { AppSettings(activity) }
     private val wirelessPrefs by lazy { WirelessPreferences(activity) }
 
-    /** 申请权限期间要记住的那次拨号（设置页「让车机连这台手机」）。 */
-    private var pendingReconnect: String? = null
+    /** 申请权限期间要记住的那次拨号（设置页「让车机连这台手机」/ 首页「快速连接」），连同它在日志里怎么称呼。 */
+    private var pendingReconnect: Pair<String, String>? = null
 
     /**
-     * 设置页「让车机连这台手机」：车机主动去连 [address] 这台手机。权限齐了直接拨，
-     * 缺就先申请（和 [start] 同一套），回来以后补上这次拨号。
+     * 车机主动去连 [address] 这台手机（设置页「让车机连这台手机」、首页「快速连接」共用）。权限齐了直接拨，
+     * 缺就先申请（和 [start] 同一套），回来以后补上这次拨号。[why] 只用来在日志里区分是谁触发的。
      */
-    fun reconnect(address: String) {
+    fun reconnect(address: String, why: String = "设置页指定") {
         val sdk = Build.VERSION.SDK_INT
         if (WirelessPermissions.needsWriteSettings(sdk) && !canWriteSettings()) {
             Log.i(TAG, "安卓 8.0 以下开热点要「修改系统设置」：拉起系统设置页")
@@ -43,10 +43,10 @@ internal class WirelessStartFlow(
         }
         val missing = WirelessPermissions.missing(sdk, ::granted)
         if (missing.isEmpty()) {
-            controller().reconnectPhone(address, "设置页指定")
+            controller().reconnectPhone(address, why)
             return
         }
-        pendingReconnect = address
+        pendingReconnect = address to why
         Log.i(TAG, "申请权限（拨号前）：${missing.joinToString()}")
         try {
             io.github.gcbond.openhc.compat.Compat.requestPermissions(activity, missing.toTypedArray(), REQUEST_CODE)
@@ -108,7 +108,7 @@ internal class WirelessStartFlow(
         }
         if (denied == null) {
             if (pendingDial != null) {
-                controller().reconnectPhone(pendingDial, "设置页指定")
+                controller().reconnectPhone(pendingDial.first, pendingDial.second)
             } else {
                 controller().start()
             }

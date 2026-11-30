@@ -7,6 +7,7 @@ import android.view.ViewGroup
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.TextView
 import io.github.gcbond.openhc.BuildConfig
 import io.github.gcbond.openhc.IdentityLoader
 import io.github.gcbond.openhc.R
@@ -44,6 +45,11 @@ internal class WirelessActions(
     val onResetTrustStore: () -> Unit,
     /** 扫码卡片右上角的快捷切换：在「车机开热点」和「5 GHz 直连」之间换（改设置并重画）。 */
     val onSwitchWirelessMode: (Boolean) -> Unit = {},
+    /**
+     * 「快速连接」：不弹选手机，直接拨上次连成功的那台（和设置页「让车机连这台手机」同一套动作）。
+     * 还没连成功过手机时由调用方提示一句，这里不做判断。
+     */
+    val onQuickConnect: () -> Unit = {},
 )
 
 /** 二维码外面补的白边占边长的比例（约 2 个模块）。 */
@@ -128,7 +134,7 @@ internal class HomeView(context: Context) : ScrollView(context) {
             })
         }
         root.addView(
-            connectCard(wiredState, wireless, identityLoaded, wiredOnly, carHotspot, wifiDirect, actions, wirelessActions, onShowProjection, fill),
+            connectCard(wiredState, wireless, identityLoaded, wiredOnly, carHotspot, wifiDirect, actions, wirelessActions, onShowProjection, fill, lastPhone = prefs.lastPhone),
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 if (fill) 0 else ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -259,6 +265,8 @@ internal class HomeView(context: Context) : ScrollView(context) {
         wirelessActions: WirelessActions,
         onShowProjection: () -> Unit,
         fill: Boolean,
+        /** 上次连成功的那台手机的蓝牙地址（「快速连接」拨它）。还没连成功过是 null。 */
+        lastPhone: String?,
     ): View {
         val inner = context.column().apply { gravity = Gravity.CENTER_HORIZONTAL }
         when {
@@ -289,9 +297,9 @@ internal class HomeView(context: Context) : ScrollView(context) {
                 inner.addView(ways(wiredOnly, carHotspot, wifiDirect, wirelessActions))
                 inner.addView(spacerV(if (compactPage) 14f else 24f))
                 centered {
-                    inner.addView(buttonRow(idleButtons(wired, wireless, identityLoaded, wiredOnly, actions, wirelessActions)))
+                    inner.addView(buttonRow(idleButtons(wired, wireless, identityLoaded, wiredOnly, actions, wirelessActions, lastPhone)))
                     inner.addView(spacerV(if (compactPage) 7f else 12f))
-                    idleLines(inner, wireless, wiredOnly, carHotspot, wifiDirect)
+                    idleLines(inner, wireless, wiredOnly, carHotspot, wifiDirect, lastPhone)
                 }
             }
         }
@@ -450,11 +458,23 @@ internal class HomeView(context: Context) : ScrollView(context) {
         wiredOnly: Boolean,
         carHotspot: Boolean,
         wifiDirect: Boolean,
+        lastPhone: String?,
     ) {
         if (wiredOnly) {
             inner.addView(line(context.getString(R.string.home_connect_wired_only_note), Palette.Muted))
         } else {
             inner.addView(line(context.getString(R.string.wireless_tagline) + " " + wirelessNetworkText(context, wireless, wifiDirect), Palette.Muted))
+            // 「快速连接」拨的是哪台：连成功过一次以后才写得出名字，之前提示先扫码连一次。
+            inner.addView(
+                line(
+                    if (lastPhone != null) {
+                        context.getString(R.string.home_quick_connect_note, lastPhone)
+                    } else {
+                        context.getString(R.string.home_quick_connect_none)
+                    },
+                    Palette.Muted,
+                ),
+            )
             if (!carHotspot) {
                 inner.addView(
                     line(
@@ -594,7 +614,7 @@ internal class HomeView(context: Context) : ScrollView(context) {
         return buttons
     }
 
-    /** 空闲时的按钮：「开始连接」；缺权限、蓝牙没开等时换成去处理的按钮。 */
+    /** 空闲时的按钮：「快速连接」+「开始连接」；缺权限、蓝牙没开等时换成去处理的按钮。 */
     private fun idleButtons(
         wired: ConnectionUiState,
         wireless: WirelessUiState,
@@ -602,6 +622,7 @@ internal class HomeView(context: Context) : ScrollView(context) {
         wiredOnly: Boolean,
         actions: HomeActions,
         wirelessActions: WirelessActions,
+        lastPhone: String?,
     ): List<View> {
         if (wired.notice == Notice.VpnConsentRequired) {
             return listOf(pillButton(context, context.getString(R.string.action_grant_vpn), wide = true, onClick = actions.onGrantVpn))
@@ -620,12 +641,24 @@ internal class HomeView(context: Context) : ScrollView(context) {
                 onClick = actions.onStart,
             )
         }
-        if (!wiredOnly) buttons += wirelessIdleButtons(wireless, identityLoaded, wirelessActions)
+        if (!wiredOnly) buttons += wirelessIdleButtons(wireless, identityLoaded, wirelessActions, lastPhone)
         return buttons
     }
 
-    private fun wirelessIdleButtons(state: WirelessUiState, identityLoaded: Boolean, actions: WirelessActions): List<View> {
+    private fun wirelessIdleButtons(
+        state: WirelessUiState,
+        identityLoaded: Boolean,
+        actions: WirelessActions,
+        lastPhone: String?,
+    ): List<View> {
         val start = context.getString(R.string.home_connect_start)
+        // 「快速连接」：直接拨上次连成功的那台，不弹选手机。还没有连成功过的手机时按钮也在，点了一行提示怎么先连一次。
+        val quick = pillButton(
+            context,
+            context.getString(R.string.home_quick_connect),
+            primary = false,
+            onClick = actions.onQuickConnect,
+        )
         return when (val notice = state.notice) {
             is WirelessNotice.PermissionsDenied -> if (notice.permanently) {
                 listOf(
@@ -648,7 +681,32 @@ internal class HomeView(context: Context) : ScrollView(context) {
                 listOf(pillButton(context, context.getString(R.string.wireless_action_fill_bt), onClick = actions.onOpenSettings))
             is WirelessNotice.TrustStoreCorrupt ->
                 listOf(pillButton(context, context.getString(R.string.action_reset_trust), onClick = actions.onResetTrustStore))
-            else -> listOf(pillButton(context, start, enabled = identityLoaded, wide = true, onClick = actions.onStart))
+            else -> listOf(
+                // 两个按钮并排、各占一半：都用 pillButton 的 minWidth 会叠起来超过卡片宽，窄屏上文字被挤成竖排。
+                quickStartRow(
+                    quick,
+                    pillButton(context, start, enabled = identityLoaded, onClick = actions.onStart),
+                ),
+            )
+        }
+    }
+
+    /** 「快速连接」和「开始连接」并排，按卡片可用宽各占一半（最宽收到两种连法并排的宽度，别在宽屏上拉成一整条）。 */
+    private fun quickStartRow(quick: View, start: View): View {
+        val widthPx = resources.displayMetrics.widthPixels
+        val sideDp = if (widthPx / resources.displayMetrics.density >= Dimens.WIDE_PAGE_MIN) Dimens.PageSide else Dimens.PageSideNarrow
+        val cardPad = context.dp((if (compactPage) Dimens.CardPaddingCompact else Dimens.CardPadding).toFloat())
+        val gap = context.dp(12f)
+        val available = widthPx - context.dp(sideDp) * 2 - cardPad * 2
+        val total = minOf(available, context.dp(WAY_TILE_MAX * 2 + 20f))
+        val each = ((total - gap) / 2).coerceAtLeast(context.dp(110f))
+        return LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            // pillButton 自带 minWidth（180/320dp），两个并排会超过卡片宽：这里按算好的宽度定死，把 minWidth 清掉。
+            listOf(quick, start).forEach { (it as? TextView)?.minimumWidth = 0 }
+            addView(quick, LinearLayout.LayoutParams(each, ViewGroup.LayoutParams.WRAP_CONTENT))
+            addView(start, LinearLayout.LayoutParams(each, ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = gap })
         }
     }
 
