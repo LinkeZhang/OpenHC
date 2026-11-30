@@ -1,5 +1,33 @@
 # 更新记录
 
+## 0.3.1-android4（2026-11-30）修好安卓 4.2 车机点无线连接就闪退
+
+安卓 4.2（API 17）车机上点「开始连接」直接闪退，一个提示都没有。查到两个都是「用了 4.4 才有的接口」的问题，
+两个都得修，只修一个的话过了二维码还会在认证阶段再崩一次。
+
+**一、二维码库用了 4.4 才有的 `StandardCharsets`。** zxing 3.5.3 的 QR 编码器在类静态初始化块里就取
+`java.nio.charset.StandardCharsets`，这个类安卓 4.4（API 19）才加。平时不生成二维码所以没事，一点连接要出二维码、
+类一加载就 `NoClassDefFoundError`。降到 zxing 3.4.1——QR 编码那一路 13 个类完全不碰 `StandardCharsets`（静态块改用
+`Charset.forName`），对外接口和输出都没变。
+
+**二、认证用的 AES-GCM 依赖 `GCMParameterSpec` 和 `updateAAD`，也是 4.4 才有的。** `core:auth` 的 `AuthCrypto.AesGcm`
+原来直接走 JCA 的 `AES/GCM/NoPadding`，在 4.1～4.3 上同样一进认证就 `NoClassDefFoundError`。改成走 BouncyCastle 的
+轻量级 `GCMBlockCipher`（纯 Java，只依赖 API 1），密文格式不变（密文 || 16 字节标签），用标准测试向量验证过和原来
+JCA 的输出逐字节一致。这里没有按「给 GCM 套个 `IvParameterSpec`」那样改——GCM 的 nonce 和 CFB 的 IV 不是一回事，
+混着用会让手机那边解不开。
+
+**三、把 API 检查档从 23 拉到 16，以后不再漏。** 原来 animalsniffer 用的是 API 23 签名档，而本分支 minSdk 是 16，
+等于「4.2 上没有的接口」检查不到，上面两条都是这么漏过去的。现在签名档换成 API 16（`android-api-level-16` 4.1.2_r5），
+和 minSdk 对齐。
+
+- 版本号 403 / 0.3.1-android4。号段是三位数：首位 4 = 安卓 4 分支，后两位跟主次版本号（0.3 → 403），
+  能和主线（3xx/4xx）互相覆盖安装。
+- `gradle/libs.versions.toml`：zxing 3.5.3 → 3.4.1；新增 `android-api16-signature`。
+- `build.gradle.kts`：animalsniffer 签名档 API 23 → API 16。
+- `core/auth/.../AuthCrypto.kt`：`AesGcm` 改用 BC `GCMBlockCipher`。
+- `app/.../settings/LogExport.kt`、`LogExportTest.kt`：拆出纯函数 `systemHasDocumentPicker(sdkInt)`，顺手修好一处
+  编译不过的旧测试。
+
 ## 0.3.0-android4（2026-11-27）把主线 0.3.0 能用的更新搬过来，版本号跟到上游
 
 主线合并上游 0.3.0 之后多了不少改动。这一版把其中**跟车机系统版本无关、安卓 4.1～7.x 上照样有用**的部分搬到本分支。
