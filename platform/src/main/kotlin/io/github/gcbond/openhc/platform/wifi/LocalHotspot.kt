@@ -346,6 +346,70 @@ class LocalHotspotOwner private constructor(context: Context) {
         HotspotFailure.BUSY -> failure.label
     }
 
+    /** 这次申请里「请求关车机 WiFi」的时刻（单调时钟）；还没请求过是 null。只在工作线程上访问。 */
+    private var stationOffAskedAt: Long? = null
+
+    /** 等车机 WiFi 关下去的轮询。 */
+    private val stationOffPoll = Runnable { requestNow() }
+
+    /**
+     * 老系统上先把车机 WiFi 关掉再申请热点。返回 true 表示「先别申请，等 WiFi 关下去」——调用方直接返回，
+     * 关下去以后 [stationOffPoll] 会再调一次 [requestNow] 继续走。
+     *
+     * 为什么需要：有些 ROM（实测 GM-W，安卓 5.1）WiFi 开着时 `setWifiApEnabled` 是静默失败的——系统收下了调用、
+     * 状态机也进了 SoftApStartedState，但 `ap0` 起不来，`getWifiApState()` 一直不是 ENABLED，只能等到超时。
+     * 安卓 8.0 起走 `startLocalOnlyHotspot`，系统自己处理终端 WiFi，不需要我们插手。
+     *
+     * 规则见 [HotspotStationRules]；关掉的 WiFi 由 WifiRestore 在连接结束后打开。
+     */
+    private fun requestAfterStationOff(): Boolean {
+        val stationOn = stationEnabled()
+        if (!stationOn) {
+            // WiFi 已经关下去了（或者本来就没开）：继续申请，这次不再等。
+            if (stationOffAskedAt != null) {
+                stationOffAskedAt = null
+                note("车机 WiFi 已关掉，现在申请热点")
+            }
+            return false
+        }
+        when (HotspotStationRules.decide(Build.VERSION.SDK_INT, stationOn, stationOffAskedAt, now())) {
+            HotspotStationRules.Action.REQUEST -> {
+                stationOffAskedAt = null
+                return false
+            }
+            HotspotStationRules.Action.DISABLE_STATION_FIRST -> {
+                stationOffAskedAt = now()
+                stationNote = true
+                note("车机 WiFi 开着，先关掉它再开热点（这个系统 WiFi 开着时热点起不来）")
+                disableStation()
+                handler.postDelayed(stationOffPoll, HotspotStationRules.STATION_OFF_POLL_MILLIS)
+                return true
+            }
+            HotspotStationRules.Action.WAIT_STATION_OFF -> {
+                handler.postDelayed(stationOffPoll, HotspotStationRules.STATION_OFF_POLL_MILLIS)
+                return true
+            }
+            HotspotStationRules.Action.GIVE_UP_WAITING -> {
+                note("关车机 WiFi 等了 ${HotspotStationRules.STATION_OFF_WAIT_MILLIS / 1000} 秒还没关下去，直接申请热点")
+                stationOffAskedAt = null
+                return false
+            }
+        }
+    }
+
+    /** 关掉车机自己的 WiFi（终端模式）；关不掉只记日志，后面照旧申请。 */
+    private fun disableStation() {
+        try {
+            @Suppress("DEPRECATION")
+            val ok = wifi?.setWifiEnabled(false) == true
+            if (!ok) note("请求关车机 WiFi 没被接受，等一会儿直接申请热点")
+        } catch (e: SecurityException) {
+            note("没有权限关车机 WiFi（${e.message}），直接申请热点")
+        } catch (e: RuntimeException) {
+            note("关车机 WiFi 出错：${e.javaClass.simpleName}，直接申请热点")
+        }
+    }
+
     /**
      * 申请热点。申请前拍网卡快照（认热点网卡用）、记下车机 WiFi 开没开（恢复 WiFi 用）。
      *
@@ -361,6 +425,9 @@ class LocalHotspotOwner private constructor(context: Context) {
         infoWatcher?.register()
         val stationOn = stationEnabled()
         if (stationOn) stationNote = true
+        // 老系统上车机 WiFi 开着时开热点会静默失败（实测 GM-W 安卓 5.1）：先关掉 WiFi、等它关下去再申请。
+        // 关掉的 WiFi 由 WifiRestore 在连接结束后打开（stationWasOnBeforeHotspot 记着）。
+        if (requestAfterStationOff()) return
         // 安卓 8.0 以下没有「只供本地通信」的热点，走旧的 setWifiApEnabled（普通个人热点），见 LegacyHotspot。
         if (LegacyHotspot.isLegacy(Build.VERSION.SDK_INT)) return requestLegacy(manager, stationOn)
         note("向系统申请本地热点（车机 WiFi ${if (stationOn) "开着，当前连接 ${stationFrequency()} MHz" else "关着"}）")
@@ -540,6 +607,9 @@ class LocalHotspotOwner private constructor(context: Context) {
 
     private fun releaseNow() {
         infoWatcher?.unregister()
+        // 还在等车机 WiFi 关下去：这次申请作废，别再排下一轮。
+        handler.removeCallbacks(stationOffPoll)
+        stationOffAskedAt = null
         // 安卓 8.0 以下没有本地热点，走旧的 setWifiApEnabled（见 LegacyHotspot），关法也不一样。
         if (LegacyHotspot.isLegacy(Build.VERSION.SDK_INT)) {
             handler.removeCallbacks(legacyPollTask)

@@ -1,5 +1,23 @@
 # 更新记录
 
+## 0.3.1-android4（2026-11-30，再续）车机 WiFi 开着时先关掉再开热点，无线连接不再卡在「热点没起来」
+
+安卓 8.0 以下的系统走旧的 `setWifiApEnabled` 开热点。有些车机（实测 GM-W，安卓 5.1）在**自己 WiFi 开着**的时候
+调这个接口是静默失败的：系统收下了调用、状态机也进了 `SoftApStartedState`，但 `ap0` 一直起不来，
+`getWifiApState()` 始终不是 ENABLED，应用只能轮询到 10 秒超时报「申请开热点后 10 秒热点还没起来」。
+手动把 WiFi 关掉再开热点就正常——所以这不是哪次改动引入的，是这块一直缺的兜底。
+
+现在申请热点前先看车机 WiFi：开着就先关掉，等它真的关下去（实测 GM-W 约 300 毫秒）再申请；关掉的 WiFi 由
+`WifiRestore` 在连接结束后打开，和原来「单射频车机开热点会顶掉 WiFi」那条路是同一套恢复逻辑。
+
+- 安卓 8.0 起走 `startLocalOnlyHotspot`，系统自己处理终端 WiFi，不动它（实测安卓 9 车机开着 WiFi 也能开热点）。
+- 关 WiFi 等 6 秒还没关下去（有些 ROM 关得很慢或关不掉）就不再等，直接申请热点——继续等只会把整次连接拖到超时。
+- `platform/.../wifi/HotspotStationRules.kt`（新）：`needsStationOff(sdkInt)`、`decide(...)`，纯逻辑、JVM 单测覆盖。
+- `platform/.../wifi/LocalHotspot.kt`：`requestNow()` 前先过 `requestAfterStationOff()`；`disableStation()` 关 WiFi；
+  `releaseNow()` 清掉还在排的关 WiFi 轮询。
+- `platform/src/test/.../HotspotStationRulesTest.kt`（新）：安卓 8.0 起不插手、WiFi 本来关着直接申请、
+  开着先关再等、等满 6 秒放弃等待、安卓 4.1～7.1 都要管。
+
 ## 0.3.1-android4（2026-11-30，续）首页加「快速连接」：一键拨上次那台手机
 
 首页「开始连接」左边多了一个「快速连接」。它做的事和设置页「让车机连这台手机」完全一样——车机主动去连手机的
