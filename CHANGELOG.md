@@ -8,6 +8,14 @@
   车机拨不通（手机蓝牙连上的通知被定制 ROM 拦掉）时，把它关掉，首页就只剩「开始连接」，相关说明也一起消失。
 - 首页那排按钮跟上面两张连法卡片对齐：宽屏（两张卡片并排）时「快速连接」「开始连接」按同样的总宽、同样的间距
   各占一半，左右边线和中间缝隙都压在卡片上；窄屏（卡片上下排）时按钮也上下排、各自满宽。
+- 修好安卓 4.2（API 17）车机点「开始连接」直接闪退：两处都是用了 4.4（API 19）才有的 JDK 类/方法，一走到就
+  `NoClassDefFoundError`。一是二维码：zxing 3.5.x 的编码器在类初始化时用 `java.nio.charset.StandardCharsets`
+  （API 19 才有），二维码只在「等扫码」时才生成，所以平时不崩、一点连接就崩——降到 3.4.1，编码路径不碰这个类，
+  `QRCodeWriter.encode` 签名不变。二是过了二维码之后的认证：AES-GCM 走 JCA 要 `GCMParameterSpec` 和
+  `Cipher.updateAAD`（也是 API 19 起），改用 BouncyCastle 的 `GCMBlockCipher`（纯 Java，只用 API 1 的接口），
+  输出格式不变（密文 ‖ 16 字节标签），GCM 标准向量测试照过。顺手把 animalsniffer 的签名档从 API 23 降到 API 16
+  跟 `minSdk` 对齐——之前挂 23 的档等于没检查 4.1～4.3 缺什么，上面第二条就是这么漏过去的，现在构建期就会报
+  `Undefined reference`。
 
 ## 0.3.1-android4（2026-11-30，续四）设置项改名「车机主动连接」，说明和提示重写
 
