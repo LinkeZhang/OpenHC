@@ -37,6 +37,7 @@ import io.github.gcbond.openhc.ui.HomeActions
 import io.github.gcbond.openhc.ui.HomeView
 import io.github.gcbond.openhc.ui.SettingsView
 import io.github.gcbond.openhc.ui.WirelessActions
+import io.github.gcbond.openhc.wireless.PhoneLabel
 import io.github.gcbond.openhc.wireless.WirelessController
 import io.github.gcbond.openhc.wireless.WirelessPhase
 import io.github.gcbond.openhc.wireless.WirelessStartFlow
@@ -235,7 +236,7 @@ class MainActivity : Activity() {
             Toast.makeText(this, R.string.home_quick_connect_none, Toast.LENGTH_LONG).show()
             return
         }
-        Toast.makeText(this, getString(R.string.home_quick_connect_toast, last), Toast.LENGTH_LONG).show()
+        Toast.makeText(this, getString(R.string.home_quick_connect_toast, PhoneLabel.of(this, last)), Toast.LENGTH_LONG).show()
         wirelessStart.reconnect(last, "首页快速连接")
     }
 

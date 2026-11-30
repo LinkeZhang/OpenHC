@@ -1,5 +1,18 @@
 # 更新记录
 
+## 0.3.1-android4（2026-11-30，续三）「快速连接」的说明和提示改成手机名，不再摆蓝牙地址
+
+「快速连接」下面那行说明和点下去之后的提示原来直接把记录里的蓝牙地址印出来
+（`快速连接：直接连上次那台手机（80:CF:A2:45:73:A3）`），车主看不出是哪台手机。现在按地址去车机蓝牙的
+已配对设备里查名字，显示成「（HUAWEI Mate 40）」；读不到名字（没配对过、没有「附近的设备」权限）时退成
+打码的地址「蓝牙地址 80:**:**:**:73:A3」，既能对上是哪台，也不把完整地址摆在屏幕上。
+
+- `wireless/PhoneLabel.kt`（新）：`of(context, address)` 优先蓝牙名、读不到退打码地址；`maskedAddress(...)`。
+- `wireless/PairedPhones.kt`：新增 `nameOf(context, address)`，按地址在已配对设备里查名字。
+- `ui/HomeView.kt`：`home_quick_connect_note` 的占位符换成 `PhoneLabel.of(...)`。
+- `MainActivity.kt`：`home_quick_connect_toast` 同样换成手机名。
+- `strings_ui.xml`：新增 `phone_label_unknown`（「蓝牙地址 %1$s」）。
+
 ## 0.3.1-android4（2026-11-30，再续）车机 WiFi 开着时先关掉再开热点，无线连接不再卡在「热点没起来」
 
 安卓 8.0 以下的系统走旧的 `setWifiApEnabled` 开热点。有些车机（实测 GM-W，安卓 5.1）在**自己 WiFi 开着**的时候

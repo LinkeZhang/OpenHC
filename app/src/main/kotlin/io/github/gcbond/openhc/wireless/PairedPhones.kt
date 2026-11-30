@@ -16,6 +16,33 @@ internal data class PairedPhone(val address: String, val name: String)
  */
 internal object PairedPhones {
 
+    /**
+     * 车机蓝牙里这台手机的名字（按蓝牙地址查已配对设备）。没配对、读不到名字、没权限时返回 null。
+     *
+     * 给界面显示用：记录里存的是蓝牙地址，直接摆到界面上车主认不出是哪台手机，要用名字。
+     */
+    @SuppressLint("MissingPermission")
+    fun nameOf(context: Context, address: String): String? = try {
+        val wanted = address.trim().uppercase()
+        BluetoothStatus.adapter(context)?.bondedDevices?.firstNotNullOfOrNull { device ->
+            val same = try {
+                device.address?.uppercase() == wanted
+            } catch (e: SecurityException) {
+                false
+            }
+            if (!same) return@firstNotNullOfOrNull null
+            try {
+                device.name?.takeIf { it.isNotBlank() }
+            } catch (e: SecurityException) {
+                null
+            }
+        }
+    } catch (e: SecurityException) {
+        null
+    } catch (e: RuntimeException) {
+        null
+    }
+
     /** 读已配对设备要「附近的设备」权限（安卓 12 起）；没有权限时返回空清单。 */
     @SuppressLint("MissingPermission")
     fun list(context: Context): List<PairedPhone> = try {

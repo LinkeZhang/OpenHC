@@ -17,6 +17,7 @@ import io.github.gcbond.openhc.connection.Phase
 import io.github.gcbond.openhc.connection.Step
 import io.github.gcbond.openhc.settings.WirelessPreferences
 import io.github.gcbond.openhc.wireless.AutoHold
+import io.github.gcbond.openhc.wireless.PhoneLabel
 import io.github.gcbond.openhc.wireless.WirelessNotice
 import io.github.gcbond.openhc.wireless.WirelessPhase
 import io.github.gcbond.openhc.wireless.WirelessUiState
@@ -468,7 +469,7 @@ internal class HomeView(context: Context) : ScrollView(context) {
             inner.addView(
                 line(
                     if (lastPhone != null) {
-                        context.getString(R.string.home_quick_connect_note, lastPhone)
+                        context.getString(R.string.home_quick_connect_note, PhoneLabel.of(context, lastPhone))
                     } else {
                         context.getString(R.string.home_quick_connect_none)
                     },
