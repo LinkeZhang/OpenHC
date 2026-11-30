@@ -51,6 +51,7 @@ import io.github.gcbond.openhc.wireless.LePairingSession
 import io.github.gcbond.openhc.wireless.LePairingStage
 import io.github.gcbond.openhc.wireless.LePairingStatus
 import io.github.gcbond.openhc.wireless.PairedPhones
+import io.github.gcbond.openhc.wireless.PhoneLabel
 import io.github.gcbond.openhc.wireless.WirelessNetworkPlan
 import kotlinx.coroutines.launch
 import java.text.DateFormat
@@ -675,7 +676,7 @@ internal class SettingsView(context: Context) : ScrollView(context) {
     }
 
     /**
-     * 「让车机连这台手机」：车机主动去连手机的蓝牙控制服务（RFCOMM 客户端方向）。
+     * 「车机主动连接」：车机主动去连手机的蓝牙控制服务（RFCOMM 客户端方向）。
      *
      * 给开不了蓝牙服务端的车机用（有些车机拒绝 listenUsingInsecureRfcommWithServiceRecord，扫码那条路走不通）。
      * 点开列出车机蓝牙里已配对的手机让车主选，也可以手填蓝牙地址；点了马上拨，不看「连成功过的手机」记录。
@@ -772,7 +773,7 @@ internal class SettingsView(context: Context) : ScrollView(context) {
     }
 
     private fun dialFromDialog(address: String) {
-        Toast.makeText(context, context.getString(R.string.settings_reconnect_phone_dialing, address), Toast.LENGTH_LONG).show()
+        Toast.makeText(context, context.getString(R.string.settings_reconnect_phone_dialing, PhoneLabel.of(context, address)), Toast.LENGTH_LONG).show()
         reconnectPhoneAction(address)
     }
 
