@@ -434,6 +434,17 @@ internal class SettingsView(context: Context) : ScrollView(context) {
             rebuild()
         }
 
+        // 首页显示「快速连接」（默认开）。
+        rows += switchRow(
+            context = context,
+            title = context.getString(R.string.settings_wireless_quick_connect),
+            description = context.getString(R.string.settings_wireless_quick_connect_hint),
+            checked = wirelessPrefs.quickConnect,
+        ) { value ->
+            wirelessPrefs.quickConnect = value
+            rebuild()
+        }
+
         // 车机蓝牙地址。
         rows += bluetoothAddressRow(settings, systemBluetoothAddress, onReadCandidates, rebuild)
 

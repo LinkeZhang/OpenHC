@@ -135,7 +135,11 @@ internal class HomeView(context: Context) : ScrollView(context) {
             })
         }
         root.addView(
-            connectCard(wiredState, wireless, identityLoaded, wiredOnly, carHotspot, wifiDirect, actions, wirelessActions, onShowProjection, fill, lastPhone = prefs.lastPhone),
+            connectCard(
+                wiredState, wireless, identityLoaded, wiredOnly, carHotspot, wifiDirect, actions, wirelessActions, onShowProjection, fill,
+                lastPhone = prefs.lastPhone,
+                quickConnect = prefs.quickConnect,
+            ),
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 if (fill) 0 else ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -268,6 +272,8 @@ internal class HomeView(context: Context) : ScrollView(context) {
         fill: Boolean,
         /** 上次连成功的那台手机的蓝牙地址（「快速连接」拨它）。还没连成功过是 null。 */
         lastPhone: String?,
+        /** 设置里开着「首页显示『快速连接』」。 */
+        quickConnect: Boolean,
     ): View {
         val inner = context.column().apply { gravity = Gravity.CENTER_HORIZONTAL }
         when {
@@ -298,9 +304,9 @@ internal class HomeView(context: Context) : ScrollView(context) {
                 inner.addView(ways(wiredOnly, carHotspot, wifiDirect, wirelessActions))
                 inner.addView(spacerV(if (compactPage) 14f else 24f))
                 centered {
-                    inner.addView(buttonRow(idleButtons(wired, wireless, identityLoaded, wiredOnly, actions, wirelessActions, lastPhone)))
+                    inner.addView(buttonRow(idleButtons(wired, wireless, identityLoaded, wiredOnly, actions, wirelessActions, lastPhone, quickConnect)))
                     inner.addView(spacerV(if (compactPage) 7f else 12f))
-                    idleLines(inner, wireless, wiredOnly, carHotspot, wifiDirect, lastPhone)
+                    idleLines(inner, wireless, wiredOnly, carHotspot, wifiDirect, lastPhone, quickConnect)
                 }
             }
         }
@@ -367,7 +373,7 @@ internal class HomeView(context: Context) : ScrollView(context) {
                 orientation = LinearLayout.HORIZONTAL
                 // 高度都用 wrap_content：外层容器高度按内容算，子视图 MATCH_PARENT 会塌成 0。
                 addView(scanTile(), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-                addView(spacerH(20f))
+                addView(spacerH(TILE_GAP_DP))
                 addView(cableTile(), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             }.let { row ->
                 // 外面套一层把宽度收到 WAY_TILE_MAX * 2 + 20 以内并居中。
@@ -376,7 +382,7 @@ internal class HomeView(context: Context) : ScrollView(context) {
                     gravity = Gravity.CENTER_HORIZONTAL
                     addView(row, LinearLayout.LayoutParams(
                         minOf(
-                            context.dp(WAY_TILE_MAX * 2 + 20f),
+                            context.dp(WAY_TILE_MAX * 2 + TILE_GAP_DP),
                             resources.displayMetrics.widthPixels - 2 * context.dp(Dimens.PageSide),
                         ),
                         ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -460,22 +466,25 @@ internal class HomeView(context: Context) : ScrollView(context) {
         carHotspot: Boolean,
         wifiDirect: Boolean,
         lastPhone: String?,
+        quickConnect: Boolean,
     ) {
         if (wiredOnly) {
             inner.addView(line(context.getString(R.string.home_connect_wired_only_note), Palette.Muted))
         } else {
             inner.addView(line(context.getString(R.string.wireless_tagline) + " " + wirelessNetworkText(context, wireless, wifiDirect), Palette.Muted))
-            // 「快速连接」拨的是哪台：连成功过一次以后才写得出名字，之前提示先扫码连一次。
-            inner.addView(
-                line(
-                    if (lastPhone != null) {
-                        context.getString(R.string.home_quick_connect_note, PhoneLabel.of(context, lastPhone))
-                    } else {
-                        context.getString(R.string.home_quick_connect_none)
-                    },
-                    Palette.Muted,
-                ),
-            )
+            // 「快速连接」只在设置里开了才显示，说明也只在这时写：拨的是哪台，连成功过一次以后才写得出名字。
+            if (quickConnect) {
+                inner.addView(
+                    line(
+                        if (lastPhone != null) {
+                            context.getString(R.string.home_quick_connect_note, PhoneLabel.of(context, lastPhone))
+                        } else {
+                            context.getString(R.string.home_quick_connect_none)
+                        },
+                        Palette.Muted,
+                    ),
+                )
+            }
             if (!carHotspot) {
                 inner.addView(
                     line(
@@ -624,6 +633,7 @@ internal class HomeView(context: Context) : ScrollView(context) {
         actions: HomeActions,
         wirelessActions: WirelessActions,
         lastPhone: String?,
+        quickConnect: Boolean,
     ): List<View> {
         if (wired.notice == Notice.VpnConsentRequired) {
             return listOf(pillButton(context, context.getString(R.string.action_grant_vpn), wide = true, onClick = actions.onGrantVpn))
@@ -642,7 +652,7 @@ internal class HomeView(context: Context) : ScrollView(context) {
                 onClick = actions.onStart,
             )
         }
-        if (!wiredOnly) buttons += wirelessIdleButtons(wireless, identityLoaded, wirelessActions, lastPhone)
+        if (!wiredOnly) buttons += wirelessIdleButtons(wireless, identityLoaded, wirelessActions, lastPhone, quickConnect)
         return buttons
     }
 
@@ -651,6 +661,7 @@ internal class HomeView(context: Context) : ScrollView(context) {
         identityLoaded: Boolean,
         actions: WirelessActions,
         lastPhone: String?,
+        quickConnect: Boolean,
     ): List<View> {
         val start = context.getString(R.string.home_connect_start)
         // 「快速连接」：直接拨上次连成功的那台，不弹选手机。还没有连成功过的手机时按钮也在，点了一行提示怎么先连一次。
@@ -682,30 +693,55 @@ internal class HomeView(context: Context) : ScrollView(context) {
                 listOf(pillButton(context, context.getString(R.string.wireless_action_fill_bt), onClick = actions.onOpenSettings))
             is WirelessNotice.TrustStoreCorrupt ->
                 listOf(pillButton(context, context.getString(R.string.action_reset_trust), onClick = actions.onResetTrustStore))
-            else -> listOf(
+            // 正常空闲：设置里开了「首页显示『快速连接』」才在左边放它（拨上次那台），右边「开始连接」扫码。
+            // 没开时「开始连接」独占一行。
+            else -> if (quickConnect) {
                 // 两个按钮并排、各占一半：都用 pillButton 的 minWidth 会叠起来超过卡片宽，窄屏上文字被挤成竖排。
-                quickStartRow(
-                    quick,
-                    pillButton(context, start, enabled = identityLoaded, onClick = actions.onStart),
-                ),
-            )
+                listOf(
+                    quickStartRow(
+                        quick,
+                        pillButton(context, start, enabled = identityLoaded, onClick = actions.onStart),
+                    ),
+                )
+            } else {
+                listOf(pillButton(context, start, enabled = identityLoaded, onClick = actions.onStart))
+            }
         }
     }
 
-    /** 「快速连接」和「开始连接」并排，按卡片可用宽各占一半（最宽收到两种连法并排的宽度，别在宽屏上拉成一整条）。 */
+    /**
+     * 「快速连接」和「开始连接」跟上面两种连法对齐：
+     * 宽屏时两张卡片并排，这排按钮就按同样的总宽、同样的间距各占一半，左右边线和中间缝隙都压在卡片上；
+     * 窄屏时卡片是上下两张满宽，按钮也上下排、各自满宽。
+     */
     private fun quickStartRow(quick: View, start: View): View {
         val widthPx = resources.displayMetrics.widthPixels
         val sideDp = if (widthPx / resources.displayMetrics.density >= Dimens.WIDE_PAGE_MIN) Dimens.PageSide else Dimens.PageSideNarrow
-        val cardPad = context.dp((if (compactPage) Dimens.CardPaddingCompact else Dimens.CardPadding).toFloat())
-        val gap = context.dp(12f)
-        val available = widthPx - context.dp(sideDp) * 2 - cardPad * 2
-        val total = minOf(available, context.dp(WAY_TILE_MAX * 2 + 20f))
-        val each = ((total - gap) / 2).coerceAtLeast(context.dp(110f))
+        val wide = widthPx / resources.displayMetrics.density - 2 * sideDp >= WAY_TILE_MIN
+        // pillButton 自带 minWidth（180/320dp），两个并排会超过卡片宽：把 minWidth 清掉，宽度由这里定死。
+        listOf(quick, start).forEach { (it as? TextView)?.minimumWidth = 0 }
+        if (!wide) {
+            return LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_HORIZONTAL
+                addView(quick, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+                addView(start, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = context.dp(12f)
+                })
+                // 告诉 buttonRow 这一块要占满卡片宽（否则按钮会缩成自己的最小宽，跟上面两张卡片对不齐）。
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            }
+        }
+        // 和 ways() 里并排两张卡片用同一个式子算总宽，才能严丝合缝对上。
+        val total = minOf(
+            context.dp(WAY_TILE_MAX * 2 + TILE_GAP_DP),
+            widthPx - 2 * context.dp(sideDp),
+        )
+        val gap = context.dp(TILE_GAP_DP)
+        val each = (total - gap) / 2
         return LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
-            // pillButton 自带 minWidth（180/320dp），两个并排会超过卡片宽：这里按算好的宽度定死，把 minWidth 清掉。
-            listOf(quick, start).forEach { (it as? TextView)?.minimumWidth = 0 }
             addView(quick, LinearLayout.LayoutParams(each, ViewGroup.LayoutParams.WRAP_CONTENT))
             addView(start, LinearLayout.LayoutParams(each, ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = gap })
         }
@@ -744,15 +780,20 @@ internal class HomeView(context: Context) : ScrollView(context) {
         layoutParams = LinearLayout.LayoutParams(context.dp(widthDp), 1)
     }
 
-    /** 一排按钮，居中，按钮之间 12dp。 */
+    /** 一排按钮，居中，按钮之间 12dp。按钮自己要满宽时（窄屏上竖着排的两个按钮）尊重它自己的宽度。 */
     private fun buttonRow(buttons: List<View>): LinearLayout =
         LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
             buttons.forEachIndexed { index, view ->
-                addView(view, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    if (index > 0) leftMargin = context.dp(12f)
-                })
+                val wantFill = (view.layoutParams as? LinearLayout.LayoutParams)?.width == ViewGroup.LayoutParams.MATCH_PARENT
+                addView(
+                    view,
+                    LinearLayout.LayoutParams(
+                        if (wantFill) ViewGroup.LayoutParams.MATCH_PARENT else ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ).apply { if (index > 0) leftMargin = context.dp(12f) },
+                )
             }
         }
 
@@ -777,6 +818,9 @@ internal class HomeView(context: Context) : ScrollView(context) {
 
         /** 只有一种连法时的最大宽（dp）。 */
         const val WAY_TILE_MAX = 380f
+
+        /** 两种连法并排时两张卡片之间的间距（dp）。首页那排按钮用同一个数，才对得上卡片。 */
+        const val TILE_GAP_DP = 20f
     }
 }
 
