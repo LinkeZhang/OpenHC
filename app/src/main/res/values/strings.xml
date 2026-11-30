@@ -137,7 +137,7 @@
 
     <!-- 车机主动连手机（RFCOMM 客户端方向） -->
     <string name="settings_reconnect_phone">车机主动连接</string>
-    <string name="settings_reconnect_phone_hint">平时不用管：扫码那条路走不通时（车机不给本应用开蓝牙监听，日志里是 Error: -1、-2 这类）才用这里——改由车机去连手机。用之前手机要和车机蓝牙配对过一次。</string>
+    <string name="settings_reconnect_phone_hint">由车机主动连接手机，需要之前手机和车机无线连接成功过一次。</string>
     <string name="settings_reconnect_phone_value">连接</string>
     <string name="settings_reconnect_phone_dialog_hint">点下面的手机就开始连。连上后车机会开热点，手机按提示投屏；第一次连要在手机上输入车机屏幕显示的 6 位连接码。</string>
     <string name="settings_reconnect_phone_none">车机蓝牙里还没有配对的手机。先在车机「设置 → 蓝牙」里配对一台（有些车机叫「蓝牙音乐」），或者在下面直接填手机的蓝牙地址。</string>
