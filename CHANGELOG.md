@@ -1,5 +1,25 @@
 # 更新记录
 
+## 0.3.4-android4（2026-12-02）
+
+### 修：点「连接插着的手机」还是会弹 VPN 授权框
+
+0.3.3 加了用户态协议栈，但授权框照旧会弹——因为拦在更前面：点按钮 → 申请运行时权限 →
+`MainActivity.continueStart()` 无条件查 `VpnConsent.check`，没授权就弹框并把连接挂在那里等结果，
+根本没走到「有线还是无线」的分派，也就没机会用上用户态协议栈。`ConnectionController.beginAttempt()`
+里还有第二道一模一样的检查。
+
+现在 VPN 授权从「必须先过的关卡」降级成「有更好」：两处检查都去掉，`startWired` 里按
+`VpnConsent.isGranted` 选实现——授权过就走 TUN（内核转发），没授权就走用户态协议栈（不建 TUN）。
+两种都能连，所以没有理由为这件事打断用户。
+
+- `MainActivity.continueStart()`：不再查授权，直接分派。
+- `MainActivity.onActivityResult(REQ_VPN)`：不再决定「开不开始」，只记一笔；`pendingStart` 不再被 VPN 挂住。
+- `MainActivity.onResume()` 的自动插线：之前「没授权就不自动开始」，现在插着就开始。
+- `ConnectionController.beginAttempt()`：去掉第二道检查，只记一笔这次走哪条路。
+- 首页那个「去授权」按钮只在 `Notice.VpnConsentRequired` 出现时显示（TUN 建不起来的兜底），
+  文案改成「授权 VPN（可选）」，说明也改成「这次没能建起虚拟网卡，改用自带协议栈也行；想走更快的系统转发可以授权」。
+
 ## 0.3.3-android4（2026-12-02）
 
 ### 没有 VPN 的老车机也能有线连接：改用用户态 TCP 协议栈，不再需要 TUN

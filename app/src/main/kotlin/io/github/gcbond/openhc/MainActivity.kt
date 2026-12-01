@@ -422,7 +422,8 @@ class MainActivity : Activity() {
         wireless.onAppForeground()
         // 回到前台时手机插着、没在连接、也没在这次插入上点过停止：当作刚插上（插线优先）。
         // 还没同意过 VPN 授权时不自动弹授权框（拒绝后每次回到前台都会弹），等用户点首页的按钮。
-        controller.startIfPlugged { if (VpnConsent.isGranted(this)) requestStart(StartKind.PLUGGED) }
+        // 不需要 VPN 授权也能连（没有授权就走用户态协议栈），所以插着就自动开始。
+        controller.startIfPlugged { requestStart(StartKind.PLUGGED) }
     }
 
     override fun onPause() {
@@ -553,23 +554,11 @@ class MainActivity : Activity() {
 
     private fun continueStart() {
         val kind = pendingStart ?: return
-        when (val consent = VpnConsent.check(this)) {
-            VpnConsent.Status.Granted -> {
-                pendingStart = null
-                dispatch(kind)
-            }
-            is VpnConsent.Status.NeedsUserConsent -> try {
-                @Suppress("DEPRECATION")
-                startActivityForResult(consent.intent, REQ_VPN)
-            } catch (e: ActivityNotFoundException) {
-                pendingStart = null
-                controller.reportBlocked(Notice.VpnUnavailable(getString(R.string.vpn_dialog_missing)))
-            }
-            is VpnConsent.Status.Unavailable -> {
-                pendingStart = null
-                controller.reportBlocked(Notice.VpnUnavailable(consent.reason))
-            }
-        }
+        pendingStart = null
+        // 开始连接不问 VPN 授权。有线连接在没有授权时自己改走用户态协议栈（不建 TUN、不需要任何特权），
+        // 功能一样，所以没有任何理由为了这件事打断用户。授权过的车机照旧走 TUN（内核转发更快），
+        // 那是之前授权留下的，不需要在这里再问一遍。
+        dispatch(kind)
     }
 
     @Deprecated("安卓 4.x 上没有 Activity Result API")
@@ -582,14 +571,13 @@ class MainActivity : Activity() {
             return
         }
         if (requestCode != REQ_VPN) return
-        val kind = pendingStart
-        pendingStart = null
-        if (kind == null) return
+        // 首页「授权」按钮（只在 TUN 建不起来、首页提示要授权时出现）回来的结果。
+        // 同意了下一次有线连接走 TUN（内核转发更快），不同意就继续走用户态协议栈。
         if (resultCode == RESULT_OK && VpnConsent.isGranted(this)) {
-            dispatch(kind)
+            DiagLog.i(TAG, "用户同意 VPN 授权：有线连接走 TUN")
+            renderCurrent()
         } else {
-            DiagLog.i(TAG, "用户没有同意 VPN 授权")
-            controller.reportBlocked(Notice.VpnConsentRequired)
+            DiagLog.i(TAG, "用户没有同意 VPN 授权：有线连接继续走用户态协议栈")
         }
     }
 

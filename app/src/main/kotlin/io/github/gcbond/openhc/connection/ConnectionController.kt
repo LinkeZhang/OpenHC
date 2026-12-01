@@ -314,12 +314,11 @@ class ConnectionController(context: Context) {
             IdentityLoader.Result.Missing -> return block(Notice.IdentityMissing)
             is IdentityLoader.Result.Invalid -> return block(Notice.IdentityInvalid(loaded.reason))
         }
-        // 每次开始前都重查：别的 VPN 应用被启用后，本应用的授权会被取代。
-        when (val consent = VpnConsent.check(app)) {
-            VpnConsent.Status.Granted -> Unit
-            is VpnConsent.Status.NeedsUserConsent -> return block(Notice.VpnConsentRequired)
-            is VpnConsent.Status.Unavailable -> return block(Notice.VpnUnavailable(consent.reason))
-        }
+        // VPN 授权不是前提：有线连接在 startWired 里按 VpnConsent.isGranted 选实现——
+        // 有授权走 TUN（内核转发），没有就走用户态协议栈（不建 TUN、不需要任何特权）。
+        // 这里只记一笔，方便对着诊断日志看这次走的是哪条路。
+        val vpnGranted = VpnConsent.isGranted(app)
+        DiagLog.i(TAG, "VPN 授权：${if (vpnGranted) "有（有线走 TUN）" else "无（有线走用户态协议栈）"}")
         val trustStore = try {
             FileTrustStore.open(trustDir)
         } catch (e: TrustStoreCorruptException) {
