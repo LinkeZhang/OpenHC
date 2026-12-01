@@ -421,7 +421,15 @@ class WiredSession(
         }
 
         override fun onMilestone(milestone: NcmDataPath.Milestone, detail: String) {
-            log("数据面 $milestone $detail")
+            // 这两条是排查「连上就断」的关键：前者说明 USB 读一开始就失败（原因写在 detail 里），
+            // 后者说明接口确实被别的进程抢走过、又被我们抢了回来（车机上的系统级投屏应用会这么干）。
+            when (milestone) {
+                NcmDataPath.Milestone.FIRST_USB_READ_ERROR ->
+                    log("USB 读失败（第一次）：$detail")
+                NcmDataPath.Milestone.USB_INTERFACE_RECLAIMED ->
+                    log("USB 接口被别的进程抢走过，已重新抢回来：$detail")
+                else -> log("数据面 $milestone $detail")
+            }
         }
     }
 

@@ -13,12 +13,14 @@ import io.github.gcbond.openhc.platform.net.stack.UserSpaceStack
 import io.github.gcbond.openhc.platform.net.tcp.TcpState
 import io.github.gcbond.openhc.platform.net.tcp.TcpTuple
 import io.github.gcbond.openhc.platform.net.NtbPort
+import io.github.gcbond.openhc.platform.net.NtbPortError
 import java.io.Closeable
 import java.io.IOException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -77,6 +79,21 @@ class UsbSocketRunner(
         val usbReadTimeoutMillis: Int = 500,
         /** 连续读错多少次算链路断开。 */
         val maxConsecutiveUsbErrors: Int = 25,
+        /**
+         * 刚开链路这段时间（毫秒）里 USB 读失败不算断链。
+         *
+         * 手机切进 NCM 后，数据口要先被 SET_INTERFACE 切到带端点的备用设置，端点才就绪；
+         * 在这之前 bulk-IN 会一直立刻返回 -1。按 25 次 × 20ms 算，0.5 秒就"连续出错 25 次"，
+         * 链路刚开就被误判成断了（实测日志里每次都是 0.58 秒后判定断开）。
+         */
+        val startupGraceMillis: Long = 5_000,
+        /**
+         * 连续出错至少要持续这么久（毫秒）才判链路断开。
+         *
+         * 光看次数不够：有的车机上 `bulkTransfer` 在「这段时间没有数据」时也会立刻返回 -1
+         * （而不是等满超时），0.5 秒就凑满次数。次数和时长两个条件都满足才判死。
+         */
+        val minErrorDurationMillis: Long = 1_500,
         /** 单个以太网帧的上限（MTU 1500 足够，留些余量）。 */
         val maxFrameBytes: Int = 2048,
     )
@@ -128,12 +145,25 @@ class UsbSocketRunner(
 
     val isTerminated: Boolean get() = terminated.count == 0L
 
-    private class Frame(val data: ByteArray, val length: Int)
+    /** 一块从 USB 读上来的帧；[task] 非空时是一个要在协议线程上执行的任务（不是网络数据）。 */
+    private class Frame(
+        val data: ByteArray,
+        val length: Int,
+        val task: ((Long) -> List<SessionOutput>)? = null,
+    )
 
     // 计数，排查用。
     private val framesFromPhone = AtomicLong()
     private val framesToPhone = AtomicLong()
     private val malformedNtb = AtomicLong()
+    private val handledFrames = AtomicLong()
+
+    /** 交给会话的 UDP 数据报数（声音走 UDP 时能看出有没有到）。 */
+    private val datagramCount = AtomicLong()
+
+    /** NTB 发送序号；与 [sendLock] 一起保证按实际发送顺序递增。 */
+    private val sequence = AtomicInteger(0)
+    private val sendLock = Any()
 
     // ------------------------------------------------------------------ 生命周期
 
@@ -158,6 +188,15 @@ class UsbSocketRunner(
     fun stop() {
         running.set(false)
         inboundFrames.add(Frame(STOP_MARKER, 0))
+    }
+
+    /**
+     * 在协议线程上执行 [task]（例如 `session.sendInput(…)`），执行它返回的动作。参数是当前单调时钟毫秒。
+     *
+     * 和 [SocketRunner.submit] 同义：上层按当前走的是 TUN 还是用户态协议栈，挑一个执行器投任务即可。
+     */
+    fun submit(task: (Long) -> List<SessionOutput>) {
+        inboundFrames.add(Frame(STOP_MARKER, 0, task))
     }
 
     fun awaitTermination(timeoutMillis: Long): Boolean = terminated.await(timeoutMillis, TimeUnit.MILLISECONDS)
@@ -195,6 +234,12 @@ class UsbSocketRunner(
             inboundFrames.add(Frame(frame.copyOfRange(offset, offset + length), length))
         }
         var consecutiveErrors = 0
+        var firstErrorAt = 0L
+        val startedAt = System.currentTimeMillis()
+        var loggedFrames = 0L
+        var loggedEmptyReads = 0L
+        var loggedErrors = 0L
+        var reclaimed = false
         while (running.get()) {
             val count = try {
                 link.receive(buffer, options.usbReadTimeoutMillis)
@@ -202,10 +247,31 @@ class UsbSocketRunner(
                 -1
             }
             if (count < 0) {
+                if (loggedErrors++ % 50L == 0L) {
+                    val why = (link as? NtbPortError)?.lastError
+                    options.log("USB 读返回 $count（第 ${loggedErrors} 次），继续重试${if (why != null) "：$why" else ""}")
+                }
+                if (consecutiveErrors == 0) firstErrorAt = System.currentTimeMillis()
                 consecutiveErrors++
-                if (consecutiveErrors >= options.maxConsecutiveUsbErrors) {
+                val nowMs = System.currentTimeMillis()
+                // 两个条件都满足才算断链：出错次数够多，而且已经连续错了够久；刚开链路那段还额外给宽限期。
+                // 只看次数会在 0.5 秒内判死（手机网卡刚切过来时读会一直立刻返回 -1）。
+                val inStartupGrace = nowMs - startedAt < options.startupGraceMillis
+                val lastedLongEnough = nowMs - firstErrorAt >= options.minErrorDurationMillis
+                if (!inStartupGrace && lastedLongEnough && consecutiveErrors >= options.maxConsecutiveUsbErrors) {
+                    // 判死之前先试一次把接口抢回来：车机上装了系统级投屏应用（sharedUserId=android.uid.system）
+                    // 时，它不需要 USB 授权就能直接操作 usbfs，会在收发期间把数据口抢走。
+                    // 抢得回来就接着跑，抢不回来才当链路真断了。
+                    val errorPort = link as? NtbPortError
+                    if (!reclaimed && errorPort != null && errorPort.reclaim()) {
+                        reclaimed = true
+                        options.log("USB 接口被别的进程抢走过，已重新抢回来，继续收发")
+                        consecutiveErrors = 0
+                        firstErrorAt = 0L
+                        continue
+                    }
                     linkLost = true
-                    options.log("USB 读连续出错 $consecutiveErrors 次，判定链路断开")
+                    options.log("USB 读连续出错 $consecutiveErrors 次（持续 ${nowMs - firstErrorAt}ms），判定链路断开")
                     running.set(false)
                     inboundFrames.add(Frame(STOP_MARKER, 0))
                     return
@@ -218,9 +284,19 @@ class UsbSocketRunner(
                 continue
             }
             consecutiveErrors = 0
-            if (count == 0) continue
+            firstErrorAt = 0L
+            if (count == 0) {
+                // 读超时：手机还一个包都没发过来时，这个日志能区分"USB 没数据"和"解析丢了"。
+                if (loggedEmptyReads++ % 20L == 0L) options.log("USB 读超时无数据（第 ${loggedEmptyReads} 次），已收帧 ${framesFromPhone.get()}")
+                continue
+            }
+            if (loggedFrames == 0L) options.log("首次从 USB 读到 ${count} 字节")
             try {
                 Ntb16.parse(buffer, 0, count, sink)
+                if (framesFromPhone.get() > loggedFrames) {
+                    loggedFrames = framesFromPhone.get()
+                    if (loggedFrames <= 5L || loggedFrames % 200L == 0L) options.log("累计收到 $loggedFrames 个以太网帧")
+                }
             } catch (e: MalformedMessageException) {
                 // 单块坏数据只丢这一块，线程必须活着，否则整条链路会静默失效。
                 if (malformedNtb.incrementAndGet() == 1L) options.log("收到格式不对的 NTB：${e.message}")
@@ -237,8 +313,15 @@ class UsbSocketRunner(
             execute(session.start(now()))
             while (!session.isEnded && running.get()) {
                 val frame = inboundFrames.poll(waitMillis(), TimeUnit.MILLISECONDS)
-                if (!running.get() && (frame == null || frame.length == 0)) break
-                if (frame != null && frame.length > 0) handleFrame(frame)
+                if (!running.get() && (frame == null || (frame.length == 0 && frame.task == null))) break
+                if (frame != null) {
+                    val task = frame.task
+                    if (task != null) {
+                        execute(task(now()))
+                    } else if (frame.length > 0) {
+                        handleFrame(frame)
+                    }
+                }
                 tick()
 
                 val due = session.nextTickAtMillis
@@ -264,12 +347,36 @@ class UsbSocketRunner(
 
     /** 处理一个收到的以太网帧。 */
     private fun handleFrame(frame: Frame) {
+        val handled = handledFrames.incrementAndGet()
         try {
-            endpoint.handleFromPhone(frame.data, 0, frame.length, endpointOutput)
+            val result = endpoint.handleFromPhone(frame.data, 0, frame.length, endpointOutput)
+            if (handled <= 20L || result != EthernetEndpoint.Inbound.ARP_IGNORED) {
+                options.log("收到帧：${describeFrame(frame)} → $result")
+            }
         } catch (e: Exception) {
             options.log("处理帧出错：${describe(e)}")
         }
         drainStack(now())
+    }
+
+    /** 帧的类型摘要，排查用（不解析内容，只看以太网类型和 IP 协议号）。 */
+    private fun describeFrame(frame: Frame): String {
+        if (frame.length < Ethernet.HEADER_LENGTH) return "太短(${frame.length})"
+        val type = ((frame.data[12].toInt() and 0xFF) shl 8) or (frame.data[13].toInt() and 0xFF)
+        val base = "len=${frame.length} etherType=0x${Integer.toHexString(type)}"
+        if (type == 0x0806 && frame.length >= Ethernet.HEADER_LENGTH + 28) {
+            val arp = Ethernet.HEADER_LENGTH
+            fun ip(at: Int) = (0..3).joinToString(".") { (frame.data[arp + at + it].toInt() and 0xFF).toString() }
+            val op = ((frame.data[arp + 6].toInt() and 0xFF) shl 8) or (frame.data[arp + 7].toInt() and 0xFF)
+            return "$base ARP op=$op sender=${ip(14)} target=${ip(24)}" +
+                " targetMacOk=${frame.data[arp + 18] != 0.toByte() || frame.data[arp + 19] != 0.toByte()}"
+        }
+        if (type != 0x0800 || frame.length < Ethernet.HEADER_LENGTH + 20) return base
+        val ip = Ethernet.HEADER_LENGTH
+        val protocol = frame.data[ip + 9].toInt() and 0xFF
+        val src = (0..3).joinToString(".") { (frame.data[ip + 12 + it].toInt() and 0xFF).toString() }
+        val dst = (0..3).joinToString(".") { (frame.data[ip + 16 + it].toInt() and 0xFF).toString() }
+        return "$base ip $src -> $dst proto=$protocol"
     }
 
     /** [EthernetEndpoint] 的处理结果去处。 */
@@ -316,6 +423,9 @@ class UsbSocketRunner(
         // 3. 已建立连接上收到的数据 → 交给会话。
         deliverReceivedData(nowMillis)
 
+        // 3b. 收到的 UDP 数据报 → 交给会话。声音（老鸿蒙走 UDP）和保活都靠它，少了就是「连上了没声音」。
+        deliverDatagrams(nowMillis)
+
         // 4. 栈里已关闭的连接 → 通知会话。
         for (tuple in stack.takeClosedTuples()) {
             val id = findTcpId(tuple) ?: continue
@@ -338,6 +448,32 @@ class UsbSocketRunner(
                 execute(session.onData(resource.id, data, 0, data.size, nowMillis))
             }
         }
+    }
+
+    /**
+     * 把用户态栈收到的 UDP 数据报交给会话。
+     *
+     * 会话里有两类 UDP 端点：保活（[SessionAction.OpenUdp]，绑的是我们自己分配的本地端口）和
+     * 音频（[SessionAction.BindUdp]，老鸿蒙手机走 UDP 送声音）。两者都按**本地端口**对应回 id，
+     * 找不回的说明是没人要的包，直接丢。
+     */
+    private fun deliverDatagrams(nowMillis: Long) {
+        val datagrams = stack.takeDatagrams()
+        if (datagrams.isEmpty()) return
+        for (datagram in datagrams) {
+            val id = findUdpIdByPort(datagram.destinationPort)
+            if (id == null) {
+                options.log("收到 UDP 数据报但找不到对应绑定（端口 ${datagram.destinationPort}），丢弃")
+                continue
+            }
+            datagramCount.incrementAndGet()
+            execute(session.onDatagram(id, datagram.payload, 0, datagram.payload.size, nowMillis))
+        }
+    }
+
+    /** 按本地端口找 UDP 端点 id。 */
+    private fun findUdpIdByPort(port: Int): Int? = synchronized(lock) {
+        resources.values.filterIsInstance<Resource.Udp>().firstOrNull { udp -> udp.port == port }?.id
     }
 
     /** 主动连接建立或超时。 */
@@ -382,15 +518,30 @@ class UsbSocketRunner(
     }
 
     /** 把一个以太网帧组成 NTB 发到 USB。 */
+    /**
+     * 一个以太网帧 → 一块 NTB → USB。
+     *
+     * **NTB 头必须由 [Ntb16.frameInPlace] 写**：签名、块长度、序号、NDP16 都在里面，
+     * 只把数据拷进去、头留 0 的话手机收到会当垃圾丢掉（ARP 应答发不出去就是这么来的）。
+     * 序号和发送在同一把锁里，保证按实际发送顺序递增（和 [NcmDataPath] 的做法一致）。
+     */
     private fun sendEthernetFrame(frame: ByteArray, offset: Int, length: Int) {
         if (length <= 0 || length > options.maxFrameBytes) return
-        val block = ByteArray(Ntb16.blockLength(link.outLayout, length, link.zlpPacketSize))
-        System.arraycopy(frame, offset, block, link.outLayout.datagramOffset, length)
-        val total = link.outLayout.datagramOffset + length
-        // 尾部补齐（NCM 要求 NTB 按 dwNtbOutMaxSize 对齐，Ntb16 的布局里已含 padding 字段）。
+        val layout = link.outLayout
+        val block = Ntb16.blockLength(layout, length, link.zlpPacketSize)
+        if (block > link.maxOutBlockLength) {
+            options.log("帧太长，组出来的 NTB 超过手机能收的上限（$length 字节 → $block），已丢弃")
+            return
+        }
+        val buffer = ByteArray(block)
+        System.arraycopy(frame, offset, buffer, layout.datagramOffset, length)
         val ok = try {
-            link.send(block, total, SEND_TIMEOUT_MILLIS)
+            synchronized(sendLock) {
+                Ntb16.frameInPlace(buffer, layout, length, sequence.getAndIncrement(), link.zlpPacketSize)
+                link.send(buffer, block, SEND_TIMEOUT_MILLIS)
+            }
         } catch (e: Exception) {
+            options.log("发帧出错：${describe(e)}")
             false
         }
         if (ok) {
@@ -426,12 +577,14 @@ class UsbSocketRunner(
     }
 
     private fun listen(action: SessionAction.Listen) {
-        stack.listenTcp(action.port)
+        // 会话里 AUTH / DMSDP / 麦克风的监听都是 port = 0（要系统分配），
+        // 内核版由 ServerSocket.localPort 回报；这里必须用用户态栈分配出的实际端口，
+        // 否则 0 会一路传下去（曾经直接 require 失败，报"端口非法: 0"）。
+        val port = stack.listenTcp(action.port)
         synchronized(lock) {
-            resources[action.id] = Resource.Listen(action.id, action.channel, action.port, action.acceptId)
+            resources[action.id] = Resource.Listen(action.id, action.channel, port, action.acceptId)
         }
-        // 用户态栈的端口由我们自己定，立刻就知道实际端口。
-        execute(session.onListening(action.id, action.port, now()))
+        execute(session.onListening(action.id, port, now()))
     }
 
     private fun connect(action: SessionAction.Connect) {
@@ -458,16 +611,15 @@ class UsbSocketRunner(
 
     private fun openUdp(action: SessionAction.OpenUdp) {
         // 用户态栈统一按"绑本地端口"处理，发送时再指定目标。
-        stack.bindUdp(0)
-        val port = stack.boundUdpPort()
+        val port = stack.bindUdp(0)
         synchronized(lock) { resources[action.id] = Resource.Udp(action.id, port) }
         remoteUdpTargets[action.id] = action.remoteHost to action.remotePort
     }
 
     private fun bindUdp(action: SessionAction.BindUdp) {
-        stack.bindUdp(action.localPort)
-        val port = stack.boundUdpPort()
+        val port = stack.bindUdp(action.localPort)
         synchronized(lock) { resources[action.id] = Resource.Udp(action.id, port) }
+        options.log("绑 UDP 端口 ${action.localHost}:$port（${action.channel.name}）")
         execute(session.onListening(action.id, port, now()))
     }
 

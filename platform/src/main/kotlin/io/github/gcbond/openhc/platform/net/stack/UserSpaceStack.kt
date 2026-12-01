@@ -106,10 +106,17 @@ class UserSpaceStack(
 
     // ------------------------------------------------------------------ 上层接口
 
-    /** 在 [port] 上监听 TCP。 */
-    fun listenTcp(port: Int) {
-        require(port in 1..65535) { "端口非法: $port" }
-        if (!listeners.containsKey(port)) listeners[port] = Listener(port, options.maxBacklog)
+    /**
+     * 在 [port] 上监听 TCP，返回实际监听的端口。
+     *
+     * [port] 为 0 时由本栈分配一个临时端口（与内核 `bind(0)` 的语义一致）：
+     * 会话里的 AUTH / DMSDP / 麦克风监听都是这么开的，必须把实际端口回报给会话。
+     */
+    fun listenTcp(port: Int): Int {
+        require(port in 0..65535) { "端口非法: $port" }
+        val actual = if (port == 0) allocateEphemeralPort() else port
+        if (!listeners.containsKey(actual)) listeners[actual] = Listener(actual, options.maxBacklog)
+        return actual
     }
 
     /** 停止监听。已建立的连接不受影响。 */
@@ -117,11 +124,12 @@ class UserSpaceStack(
         listeners.remove(port)
     }
 
-    /** 绑一个 UDP 端口，收到的数据报通过 [takeDatagrams] 取。 */
-    fun bindUdp(port: Int) {
+    /** 绑一个 UDP 端口，收到的数据报通过 [takeDatagrams] 取。返回实际绑上的端口。 */
+    fun bindUdp(port: Int): Int {
         require(port in 0..65535) { "端口非法: $port" }
         val actual = if (port == 0) allocateEphemeralPort() else port
         udpBindings[actual] = UdpBinding(actual)
+        return actual
     }
 
     /** 实际绑上的 UDP 端口（`bindUdp(0)` 时由本栈分配）。 */
@@ -471,7 +479,10 @@ class UserSpaceStack(
         while (attempts < 1000) {
             val port = ephemeralPort
             ephemeralPort = if (ephemeralPort >= 65535) 49152 else ephemeralPort + 1
-            val used = connections.keys.any { it.localPort == port }
+            // 已被连接、监听或 UDP 绑定占用的端口不能再用（否则会串到别人的监听上）。
+            val used = connections.keys.any { it.localPort == port } ||
+                listeners.containsKey(port) ||
+                udpBindings.containsKey(port)
             if (!used) return port
             attempts++
         }

@@ -25,6 +25,10 @@
 `CAP_NET_ADMIN`，`ip addr add`/`ifconfig`/`ndc` 全是 `Operation not permitted`）。现在自己实现 TCP，
 直接从 USB 网卡的数据口收发以太网帧，ARP、IPv4、TCP 全在应用进程里跑完，不碰内核网络栈，因此不需要 TUN、
 不需要 VPN 授权、不需要任何特权；没有 VPN 授权时自动走这条路，有授权时照旧走 TUN。
+同时修好了这条路上的几个问题：安卓 4.x 上数据口备用设置取错（`getAlternateSetting` 是 API 21 才有的，
+低版本原来写死成 0，正好是那个没有端点的设置，导致 `bulkTransfer` 一直立刻返回 -1）、断链判定太急
+（0.5 秒就判死，现在要次数、持续时长、启动宽限三个条件，判死前还会先抢一次被别的进程占走的 USB 接口）、
+端口 0 让协议线程崩溃、以及 UDP 数据报没交给会话导致连上没有声音。
 详见[更新记录](CHANGELOG.md)。
 
 ## 适用范围
