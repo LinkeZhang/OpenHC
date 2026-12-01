@@ -118,7 +118,12 @@ class NcmDataPath(
         val droppedToPhone: Long,
         val usbReceiveErrors: Long,
         val usbSendFailures: Long,
-    )
+    ) {
+        companion object {
+            /** 全零快照（用户态协议栈模式没有数据面计数）。 */
+            val EMPTY = Stats(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+        }
+    }
 
     private val running = AtomicBoolean(false)
     private val started = AtomicBoolean(false)

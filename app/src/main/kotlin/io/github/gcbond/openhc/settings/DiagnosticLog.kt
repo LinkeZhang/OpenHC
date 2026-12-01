@@ -63,6 +63,13 @@ object DiagnosticLog {
      */
     fun log(tag: String, message: String) {
         Log.i(tag, message)
+        append(tag, message)
+    }
+
+    /**
+     * 只写文件，不再写 logcat。给平台层的 `DiagLog` 用：那边已经写过 logcat，这里再写一遍会重复一行。
+     */
+    fun append(tag: String, message: String) {
         val target = synchronized(lock) { file } ?: return
         val line = "${timeFormat.format(Date())} $tag/$message\n"
         try {

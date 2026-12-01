@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Context
 import io.github.gcbond.openhc.connection.ConnectionController
 import io.github.gcbond.openhc.connection.Phase
+import io.github.gcbond.openhc.platform.compat.DiagLog
 import io.github.gcbond.openhc.settings.DiagnosticLog
 import io.github.gcbond.openhc.startup.BootStart
 import io.github.gcbond.openhc.startup.ProjectionSurfacer
@@ -56,6 +57,8 @@ class OpenHcApp : Application() {
         super.onCreate()
         // 诊断日志要尽早初始化：后面各层的连接日志都往这个文件里写。
         DiagnosticLog.init(this)
+        // 平台层（USB、TUN、解码器、声音）的日志接到同一个文件上，有线连接的现场才拿得到。
+        DiagLog.sink = DiagnosticLog::append
         registerActivityLifecycleCallbacks(uiVisibility)
         // 有线开始时无线让出等回连，有线结束后无线再回到等待。
         connection.addHostListener {

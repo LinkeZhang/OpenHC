@@ -7,7 +7,6 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
 import android.os.SystemClock
-import android.util.Log
 import androidx.core.content.ContextCompat
 import io.github.gcbond.openhc.AppIntents
 import io.github.gcbond.openhc.IdentityLoader
@@ -25,13 +24,17 @@ import io.github.gcbond.openhc.core.session.SessionEvent
 import io.github.gcbond.openhc.core.session.SocketRunner
 import io.github.gcbond.openhc.core.session.VideoParameters
 import io.github.gcbond.openhc.input.MediaKeys
+import io.github.gcbond.openhc.platform.compat.DiagLog
 import io.github.gcbond.openhc.platform.media.VideoDecoder
 import io.github.gcbond.openhc.platform.net.VpnConsent
 import io.github.gcbond.openhc.platform.usb.PhoneUsbMode
 import io.github.gcbond.openhc.platform.usb.UsbDescriber
 import io.github.gcbond.openhc.platform.usb.UsbStage
-import io.github.gcbond.openhc.platform.usb.WiredSession
 import io.github.gcbond.openhc.platform.usb.WiredEndReason
+import io.github.gcbond.openhc.connection.stack.UsbSocketRunner
+import io.github.gcbond.openhc.platform.net.NtbPort
+import io.github.gcbond.openhc.platform.usb.WiredNetwork
+import io.github.gcbond.openhc.platform.usb.WiredSession
 import io.github.gcbond.openhc.platform.usb.WiredSessionConfig
 import io.github.gcbond.openhc.platform.usb.WiredState
 import io.github.gcbond.openhc.platform.usb.WiredTimeouts
@@ -169,7 +172,7 @@ class ConnectionController(context: Context) {
             return@post
         }
         if (attempt == null && !connectionWanted && !stoppedWhilePlugged && gateOpen()) {
-            Log.i(TAG, "界面回到前台时手机插着：当作刚插上")
+            DiagLog.i(TAG, "界面回到前台时手机插着：当作刚插上")
             mainHandler.post(start)
         }
     }
@@ -196,7 +199,7 @@ class ConnectionController(context: Context) {
             releaseForeground()
             return@post
         }
-        Log.i(TAG, "用户停止第 ${current.id} 次连接")
+        DiagLog.i(TAG, "用户停止第 ${current.id} 次连接")
         current.causes.onUserStop()
         teardown(current)
     }
@@ -211,7 +214,7 @@ class ConnectionController(context: Context) {
         if (attempt != null) return@post
         try {
             FileTrustStore.setAside(trustDir, System.currentTimeMillis())?.let {
-                Log.w(TAG, "损坏的配对记录已改名留存为 ${it.name}，之后手机要重新配对")
+                DiagLog.w(TAG, "损坏的配对记录已改名留存为 ${it.name}，之后手机要重新配对")
             }
         } catch (e: IOException) {
             block(Notice.TrustStoreUnavailable(e.message ?: e.javaClass.simpleName))
@@ -234,11 +237,11 @@ class ConnectionController(context: Context) {
                 current.session.sendInput(input)
             } catch (e: IllegalStateException) {
                 // 两边的按下状态对不上（例如回控就绪前的按下没发出去）：清本地状态，下一次按下重新开始。
-                Log.d(TAG, "触摸状态对不上，清掉重来：${e.message}")
+                DiagLog.d(TAG, "触摸状态对不上，清掉重来：${e.message}")
                 mutableTouchResets.update { it + 1 }
                 emptyList()
             } catch (e: IllegalArgumentException) {
-                Log.w(TAG, "触摸不合法，丢弃：${e.message}")
+                DiagLog.w(TAG, "触摸不合法，丢弃：${e.message}")
                 emptyList()
             }
         }
@@ -269,7 +272,7 @@ class ConnectionController(context: Context) {
     /** 前台服务不是自己要退出、却被销毁了：没有保活，停掉连接。 */
     fun onServiceDestroyed() = post {
         if (!wantsForeground) return@post
-        Log.w(TAG, "前台服务被系统结束，停止连接")
+        DiagLog.w(TAG, "前台服务被系统结束，停止连接")
         wantsForeground = false
         connectionWanted = false
         val current = attempt
@@ -284,7 +287,7 @@ class ConnectionController(context: Context) {
 
     private fun onStartRequest(trigger: StartTrigger) {
         val decision = StartPolicy.decide(trigger, connectionWanted || attempt != null, gateOpen())
-        Log.i(TAG, "开始请求（$trigger）：$decision")
+        DiagLog.i(TAG, "开始请求（$trigger）：$decision")
         when (decision) {
             StartDecision.IGNORE -> Unit
             StartDecision.START -> {
@@ -364,16 +367,16 @@ class ConnectionController(context: Context) {
         val current = Attempt(++attemptCounter, identity, config, grace)
         attempt = current
         inputTarget = current
-        Log.i(
+        DiagLog.i(
             TAG,
             "第 ${current.id} 次连接：蓝牙地址来源 ${bluetooth.source}，deviceId ${config.deviceId.take(4)}…，" +
                 "画布 ${display.width}x${display.height}@${display.fps} dpi ${display.dpi}（界面大小 ${settings.uiScalePercent}%）GOP ${display.gop}" +
                 "（全屏${if (DisplayArea.activeFullScreen) "开" else "关，让出底部导航栏 ${DisplayArea.navigationBarHeight(app)} 像素"}），控制端口 $port，" +
                 "已配对手机 ${trustStore.peerCount} 台，USB 授权宽限 ${grace}ms",
         )
-        Log.i(TAG, "第 ${current.id} 次连接的清晰度：${clarity.key}，声明码率 ${VideoClarity.describe(config.display.bitrate)}")
-        Log.i(TAG, "第 ${current.id} 次连接的声音设置：${audio ?: "关（不声明扬声器）"}")
-        Log.i(
+        DiagLog.i(TAG, "第 ${current.id} 次连接的清晰度：${clarity.key}，声明码率 ${VideoClarity.describe(config.display.bitrate)}")
+        DiagLog.i(TAG, "第 ${current.id} 次连接的声音设置：${audio ?: "关（不声明扬声器）"}")
+        DiagLog.i(
             TAG,
             "第 ${current.id} 次连接的车机麦克风：" +
                 (mic?.toString() ?: if (micGranted) "关（设置里关了，不声明麦克风）" else "不声明（没有录音权限）"),
@@ -385,7 +388,7 @@ class ConnectionController(context: Context) {
 
     /** 开始不了：回到空闲，显示原因。 */
     private fun block(notice: Notice) {
-        Log.w(TAG, "不能开始：$notice")
+        DiagLog.w(TAG, "不能开始：$notice")
         connectionWanted = false
         apply(ConnectionSignal.Blocked(notice))
         releaseForeground()
@@ -418,10 +421,19 @@ class ConnectionController(context: Context) {
         /** 车机麦克风入口：麦克风回调在协议线程上，采到的声音经执行器投回协议线程送出；收尾时同样在执行器停下之后关。 */
         val mic: MicInput = MicInput(app, id)
         val session: ReceiverSession = ReceiverSession(config, sink, audio, mic)
+        /**
+         * 有线连接的用户态协议栈执行器。
+         *
+         * 只有 [WiredSessionConfig.NetworkMode.USER_STACK] 模式才会创建：那时没有 TUN，
+         * 由它自己从 USB 网卡读帧、跑 TCP、把数据交给 [session]。
+         * 无线连接和 TUN 模式都是 null，走 [runner]。
+         */
+        var usbRunner: UsbSocketRunner? = null
+
         val runner: SocketRunner = SocketRunner(
             session,
             { event -> onProtocolEvent(this, event) },
-            SocketRunner.Options(threadName = "OpenHC-Session-$id", log = { Log.i(TAG_SESSION, "[$id] $it") }),
+            SocketRunner.Options(threadName = "OpenHC-Session-$id", log = { DiagLog.i(TAG_SESSION, "[$id] $it") }),
         )
 
         init {
@@ -479,7 +491,7 @@ class ConnectionController(context: Context) {
 
     /** 会话事件，在协议线程上。 */
     private fun onProtocolEvent(current: Attempt, event: SessionEvent) {
-        if (event is SessionEvent.Diagnostic) Log.d(TAG_SESSION, "[${current.id}] $event") else Log.i(TAG_SESSION, "[${current.id}] $event")
+        if (event is SessionEvent.Diagnostic) DiagLog.d(TAG_SESSION, "[${current.id}] $event") else DiagLog.i(TAG_SESSION, "[${current.id}] $event")
         when (event) {
             // 在协议线程上同步建好解码器：之后的帧也在这个线程上送，保证第一帧到时解码器已经接上。
             is SessionEvent.VideoNegotiated -> prepareDecoder(current, event.video)
@@ -548,21 +560,47 @@ class ConnectionController(context: Context) {
             teardown(current)
             return
         }
+        // 没有可用 VPN 的车机（安卓 4 常见）走用户态协议栈：不建 TUN，自己跑 TCP。
+        val useUserStack = !VpnConsent.isGranted(app)
         val wiredConfig = WiredSessionConfig(
             carInfo = carInfo,
             carAddress = CAR_ADDRESS,
+            networkMode = if (useUserStack) {
+                WiredSessionConfig.NetworkMode.USER_STACK
+            } else {
+                WiredSessionConfig.NetworkMode.VPN_TUN
+            },
             timeouts = WiredTimeouts(permissionGraceMs = current.permissionGraceMs),
             vpnSessionName = VPN_SESSION_NAME,
             vpnConfigureIntent = AppIntents.openApp(app),
         )
+        if (useUserStack) {
+            DiagLog.i(TAG, "VPN 不可用，改用用户态协议栈（不建 TUN，不需要特权）")
+        }
         val wired = WiredSession(app, wiredConfig, object : WiredSession.Callback {
             override fun onStateChanged(state: WiredState) {
                 post { onWiredState(current, state) }
             }
-            // 控制监听事先绑在通配地址上，网卡就绪时不用再绑。
+
+            // 用户态协议栈模式：网卡就绪时把链路接给 UsbSocketRunner，由它自己收发帧。
+            override fun onUsbLinkReady(network: WiredNetwork, link: NtbPort) {
+                val usbRunner = UsbSocketRunner(
+                    current.session,
+                    { event -> onProtocolEvent(current, event) },
+                    link,
+                    CAR_ADDRESS.address,
+                    UsbSocketRunner.Options(
+                        threadName = "OpenHC-UsbStack-${current.id}",
+                        log = { DiagLog.i(TAG_SESSION, "[${current.id}] 用户态栈: $it") },
+                    ),
+                )
+                current.usbRunner = usbRunner
+                usbRunner.start()
+                DiagLog.i(TAG, "用户态协议栈已启动，开始处理手机连接")
+            }
         })
         current.wired = wired
-        Log.i(TAG, "控制监听已就绪（端口 $port），carInfo ${carInfo.size} 字节已生成，开始等手机")
+        DiagLog.i(TAG, "控制监听已就绪（端口 $port），carInfo ${carInfo.size} 字节已生成，开始等手机")
         wired.start()
     }
 
@@ -598,7 +636,7 @@ class ConnectionController(context: Context) {
                 current.switchAbsence.update(phonePresent(), now)
                 if (current.switchAbsence.awayFor(now) >= REPLUG_ABSENT_MS) {
                     current.switchWatchRunning = false
-                    Log.i(TAG, "等手机切换时手机已拔下 ${REPLUG_ABSENT_MS / 1000} 秒以上：结束这次连接，重新等插线")
+                    DiagLog.i(TAG, "等手机切换时手机已拔下 ${REPLUG_ABSENT_MS / 1000} 秒以上：结束这次连接，重新等插线")
                     current.replugSatisfied = true
                     current.causes.onWiredEnded(WiredEndReason.PHONE_UNPLUGGED, null)
                     apply(ConnectionSignal.StopRequested)
@@ -627,7 +665,7 @@ class ConnectionController(context: Context) {
     private fun onRunnerTerminated(current: Attempt) {
         if (current.finished) return
         current.runner.failure?.let { failure ->
-            Log.e(TAG, "第 ${current.id} 次连接的执行器意外结束", failure)
+            DiagLog.e(TAG, "第 ${current.id} 次连接的执行器意外结束", failure)
             current.causes.onFailure("执行器意外结束：${failure.javaClass.simpleName}：${failure.message}")
         }
         if (current.tearingDown) {
@@ -645,6 +683,8 @@ class ConnectionController(context: Context) {
         current.inputReady = false
         MediaKeys.gone(current.keys)
         // 1. 协议层：链路还在时 TEARDOWN 才发得出去；会话已经结束时立即返回，否则最多阻塞几秒。
+        // 用户态协议栈模式下真正在跑协议的是 usbRunner，要关它；runner 从未启动，close 会立即返回。
+        current.usbRunner?.close()
         current.runner.close()
         // 声音：执行器已经停了，不会再有音频回调。
         current.audio.close()
@@ -663,7 +703,7 @@ class ConnectionController(context: Context) {
             handler.postDelayed({ if (!current.wiredEnded) wired.stop() }, LINK_DRAIN_MS)
             handler.postDelayed({
                 if (!current.finished && !current.wiredEnded) {
-                    Log.w(TAG, "有线会话 ${WIRED_STOP_TIMEOUT_MS / 1000} 秒内没有结束，不再等（下次开始可能报「已有有线会话」）")
+                    DiagLog.w(TAG, "有线会话 ${WIRED_STOP_TIMEOUT_MS / 1000} 秒内没有结束，不再等（下次开始可能报「已有有线会话」）")
                     current.wiredEnded = true
                     maybeFinish(current)
                 }
@@ -673,7 +713,10 @@ class ConnectionController(context: Context) {
     }
 
     private fun maybeFinish(current: Attempt) {
-        if (current.finished || !current.tearingDown || !current.runner.isTerminated) return
+        if (current.finished || !current.tearingDown) return
+        if (!current.runner.isTerminated) return
+        // 用户态协议栈模式：usbRunner 也要停下来才算收尾完成。
+        if (current.usbRunner?.isTerminated == false) return
         if (current.wired != null && !current.wiredEnded) return
         current.finished = true
         if (attempt === current) {
@@ -684,7 +727,7 @@ class ConnectionController(context: Context) {
         val keepConnecting = connectionWanted && current.replugRequired && cause !is EndCause.UserStop
         // 等切换时已经拔下够久：不用再等拔线重插。
         val replugPending = current.replugRequired && !current.replugSatisfied
-        Log.i(
+        DiagLog.i(
             TAG,
             "第 ${current.id} 次连接已收尾：$cause；" + when {
                 !current.replugRequired -> "没有发过 carInfo"
@@ -727,7 +770,7 @@ class ConnectionController(context: Context) {
             gate.onPresence(present, now)
             if (gate.isOpen(now)) {
                 gate.disarm()
-                Log.i(TAG, "手机已拔下 ${REPLUG_ABSENT_MS / 1000} 秒以上，可以重新连接")
+                DiagLog.i(TAG, "手机已拔下 ${REPLUG_ABSENT_MS / 1000} 秒以上，可以重新连接")
                 if (connectionWanted && attempt == null) beginAttempt()
                 return
             }
@@ -758,7 +801,7 @@ class ConnectionController(context: Context) {
             true
         } catch (e: RuntimeException) {
             // 例如安卓 12 起应用在后台时不能起前台服务。
-            Log.e(TAG, "起不了前台服务", e)
+            DiagLog.e(TAG, "起不了前台服务", e)
             wantsForeground = false
             false
         }
@@ -784,7 +827,7 @@ class ConnectionController(context: Context) {
         // 回控刚就绪：清一次本地触摸状态，就绪前按下的手指不会接着发 MOVE。
         if (after.inputReady && !before.inputReady) mutableTouchResets.update { it + 1 }
         if (after.phase != before.phase || after.step != before.step) {
-            Log.i(TAG, "状态 ${before.phase}/${before.step} → ${after.phase}/${after.step}")
+            DiagLog.i(TAG, "状态 ${before.phase}/${before.step} → ${after.phase}/${after.step}")
             notifyHost()
         }
     }

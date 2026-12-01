@@ -9,7 +9,6 @@ import android.content.pm.PackageManager
 import android.hardware.usb.UsbManager
 import android.os.Build
 import android.os.Bundle
-import android.util.Log
 import android.view.KeyEvent
 import android.view.ViewGroup
 import android.widget.FrameLayout
@@ -21,6 +20,7 @@ import io.github.gcbond.openhc.connection.DeviceInfo
 import io.github.gcbond.openhc.connection.Notice
 import io.github.gcbond.openhc.connection.Phase
 import io.github.gcbond.openhc.core.hisight.HiSightInput
+import io.github.gcbond.openhc.platform.compat.DiagLog
 import io.github.gcbond.openhc.platform.net.VpnConsent
 import io.github.gcbond.openhc.projection.ProjectionView
 import io.github.gcbond.openhc.settings.AppSettings
@@ -473,13 +473,13 @@ class MainActivity : Activity() {
     private fun handleLaunch(intent: Intent?) {
         if (BootStart.isBootLaunch(intent)) {
             if (BootStart.waitForCable(this)) {
-                Log.i(TAG, "开机自动打开：开始等插线")
+                DiagLog.i(TAG, "开机自动打开：开始等插线")
                 requestStart(StartKind.BOOT)
             } else {
-                Log.i(TAG, "开机自动打开：不等插线（插线时由系统拉起本应用再开始有线），无线自动连手机")
+                DiagLog.i(TAG, "开机自动打开：不等插线（插线时由系统拉起本应用再开始有线），无线自动连手机")
             }
         } else if (intent?.action == BootStartPolicy.ACTION_SHOW_PROJECTION) {
-            Log.i(TAG, "开机静默连接：手机连上了，界面带到前台")
+            DiagLog.i(TAG, "开机静默连接：手机连上了，界面带到前台")
         } else {
             handleUsbAttach(intent)
         }
@@ -491,7 +491,7 @@ class MainActivity : Activity() {
         if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
         // 被「设备接入」拉起，说明用户在系统框里同意过用本应用打开手机：之后有线会话先等系统自动授权。
         settings.usbAttachAccepted = true
-        Log.i(TAG, "插线拉起")
+        DiagLog.i(TAG, "插线拉起")
         // 这次「接入」是不是真的插上了手机（不是手机切换模式时的重新枚举）：真插上了就插线优先，让无线让出。
         controller.checkPlug { real ->
             if (real) requestStart(StartKind.PLUGGED) else requestStart(StartKind.USB_ATTACHED)
@@ -504,7 +504,7 @@ class MainActivity : Activity() {
         val blocked = if (kind == StartKind.PLUGGED) wireless.phoneOnWireless else wireless.blocksWired
         if (blocked) {
             // 两种连接同时只能有一种：插线拉起时只记一笔，用户点开始时给出原因。
-            Log.i(TAG, "无线连接正在进行，不开始有线连接（$kind）")
+            DiagLog.i(TAG, "无线连接正在进行，不开始有线连接（$kind）")
             if (kind == StartKind.START) {
                 controller.reportBlocked(Notice.StartFailed(getString(R.string.wireless_notice_wireless_active)))
             }
@@ -539,7 +539,7 @@ class MainActivity : Activity() {
             REQ_NOTIFICATION -> askNextPermission()
             REQ_MIC -> {
                 if (grantResults.firstOrNull() != PackageManager.PERMISSION_GRANTED) {
-                    Log.i(TAG, "用户没有给录音权限：这次不声明车机麦克风")
+                    DiagLog.i(TAG, "用户没有给录音权限：这次不声明车机麦克风")
                     Toast.makeText(this, R.string.mic_permission_denied, Toast.LENGTH_LONG).show()
                 }
                 askNextPermission()
@@ -588,7 +588,7 @@ class MainActivity : Activity() {
         if (resultCode == RESULT_OK && VpnConsent.isGranted(this)) {
             dispatch(kind)
         } else {
-            Log.i(TAG, "用户没有同意 VPN 授权")
+            DiagLog.i(TAG, "用户没有同意 VPN 授权")
             controller.reportBlocked(Notice.VpnConsentRequired)
         }
     }

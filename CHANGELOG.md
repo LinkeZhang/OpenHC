@@ -1,5 +1,39 @@
 # 更新记录
 
+## 0.3.3-android4（2026-12-02）
+
+### 没有 VPN 的老车机也能有线连接：改用用户态 TCP 协议栈，不再需要 TUN
+
+安卓 4 车机上这条一直卡着：有线连接要建一块 TUN 网卡让内核转发手机的流量，而建 TUN 要先拿到 VPN 授权。
+不少老车机（定制 ROM）要么没有 `VpnService` 可用、要么授权框弹不出来，连接就停在这一步。
+「用 adb 给网卡配地址」那条路也试过，实测不行：普通应用拿不到 `CAP_NET_ADMIN`，`ip addr add`、
+`ifconfig`、`ndc` 全部 `Operation not permitted`，`adb root` 在正式版系统上也被拒。
+
+现在换掉前提：**不碰内核网络栈**。自己实现 TCP，直接从 USB 网卡的数据口收发以太网帧，ARP、IPv4、TCP
+全在应用进程里跑完。手机的流量进不到内核，也就不需要 TUN，不需要 VPN 授权，不需要任何特权——
+和装个普通应用一样。检测到没有 VPN 授权时自动走这条路，有授权时照旧走 TUN（内核转发更快）。
+
+新写的部分都在 `platform` 层：
+
+- `net/tcp/`：TCP 实现。`Seq` 是 RFC 1982 的回绕安全序号运算（所有比较转成环上距离）；
+  `TcpHeader` 大端编解码（含 MSS、窗口缩放选项）；`SendBuffer` 是待确认队列（SYN、FIN 各占一个序号）；
+  `ReceiveBuffer` 做乱序重组——表里只存「已收到未取走」的数据，`rcvNxt` 从表派生，避免两个指针各走各的；
+  `TcpConnection` 是状态机（握手、收发、重传、挥手、TIME_WAIT）。
+- `net/stack/UserSpaceStack`：协议栈总控。ARP 复用原来的 `EthernetEndpoint`，IPv4 分派 TCP/UDP，
+  连接表按四元组维护。两处容易错的地方踩过了：IPv4 的「总长」字段是头+载荷，不是只有载荷；
+  TCP/UDP 的校验和必须带伪首部（拿普通校验和去验恒为假，会把所有包都丢掉）。
+- `app/.../connection/stack/UsbSocketRunner`：替代原来的 `SocketRunner`，协议层一行没改。
+  一条线程读 USB 拆 NTB 帧，一条线程跑会话 + 协议栈 + 组帧写回。
+- `WiredSessionConfig.NetworkMode`：`VPN_TUN` / `USER_STACK` 两种模式；`WiredSession` 在用户态模式下
+  跳过 VPN 检查、不建 TUN，直接把链路交给上层。
+
+### 有线连接的诊断日志现在落盘了
+
+车机上的普通应用读不到 logcat（`READ_LOGS` 是系统签名权限），有些车机的 adb shell 也被限制，
+有线连接出问题在车机上完全看不到现场。现在平台层（USB 授权、carInfo、等手机切成 USB 网卡、TUN、
+解码器、声音）的日志统一走 `DiagLog`，接到应用层已有的诊断日志文件上，和无线那条线写在同一份里。
+调试细节（量大）只留在 logcat，不挤掉真正要看的现场。
+
 ## 0.3.2-android4（2026-12-01）
 
 和主线 0.3.3 对齐「快速连接」这一项：

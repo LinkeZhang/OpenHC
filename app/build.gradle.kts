@@ -51,8 +51,8 @@ android {
         // 0.3.2 起：「首页显示『快速连接』」做成设置项、默认开着（之前按钮一直在，没有开关），
         // 首页两个按钮照上面两张连法卡片的宽度排：宽屏并排各占一半、左右边线和中间缝隙都压在卡片上，
         // 窄屏（卡片上下排）按钮也上下排、各自满宽。
-        versionCode = 302
-        versionName = "0.3.2-android4"
+        versionCode = 303
+        versionName = "0.3.3-android4"
         // 方法数超过 64K，安卓 4.x 要用 MultiDex 分包（5.0 起系统自带）。
         multiDexEnabled = true
     }

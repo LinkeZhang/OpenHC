@@ -11,9 +11,10 @@ import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.SystemClock
-import android.util.Log
+import io.github.gcbond.openhc.platform.compat.DiagLog
 import io.github.gcbond.openhc.platform.net.EthernetEndpoint
 import io.github.gcbond.openhc.platform.net.NcmDataPath
+import io.github.gcbond.openhc.platform.net.NtbPort
 import io.github.gcbond.openhc.platform.net.TunSpec
 import io.github.gcbond.openhc.platform.net.VpnConsent
 import io.github.gcbond.openhc.platform.net.VpnTunnel
@@ -55,6 +56,15 @@ class WiredSession(
          * 抛异常会让会话以 [WiredEndReason.ERROR] 结束，这次插入的 carInfo 也就用掉了。
          */
         fun onNetworkReady(network: WiredNetwork) {}
+
+        /**
+         * 用户态协议栈模式（[WiredSessionConfig.NetworkMode.USER_STACK]）下，USB 网卡就绪时调用。
+         *
+         * 与 [onNetworkReady] 的区别：这里没有 TUN，[link] 是原始的 USB 网卡数据口，
+         * 调用方（UsbSocketRunner）要自己从它读 NTB、拆帧、跑 TCP，并往它写回帧。
+         * 本会话不再碰这个链路的数据收发。
+         */
+        fun onUsbLinkReady(network: WiredNetwork, link: NtbPort) {}
     }
 
     private enum class Phase { IDLE, WAIT_PHONE, PERMISSION_PHONE, WAIT_NCM, PERMISSION_NCM, CONNECTED, ENDED }
@@ -126,10 +136,13 @@ class WiredSession(
             log("系统没有声明支持 USB 主机模式，照常尝试")
         }
         // 先确认 VPN 授权再发 carInfo：手机每次插入只响应一次 carInfo，不能在建不了 TUN 的情况下把它用掉。
-        when (val consent = VpnConsent.check(app)) {
-            VpnConsent.Status.Granted -> Unit
-            is VpnConsent.Status.NeedsUserConsent -> return end(WiredEndReason.VPN_CONSENT_REQUIRED)
-            is VpnConsent.Status.Unavailable -> return end(WiredEndReason.VPN_UNAVAILABLE, consent.reason)
+        // 用户态协议栈模式不需要 VPN，跳过这一步（这正是它存在的理由）。
+        if (config.networkMode == WiredSessionConfig.NetworkMode.VPN_TUN) {
+            when (val consent = VpnConsent.check(app)) {
+                VpnConsent.Status.Granted -> Unit
+                is VpnConsent.Status.NeedsUserConsent -> return end(WiredEndReason.VPN_CONSENT_REQUIRED)
+                is VpnConsent.Status.Unavailable -> return end(WiredEndReason.VPN_UNAVAILABLE, consent.reason)
+            }
         }
         registerReceiver()
         enterPhase(Phase.WAIT_PHONE)
@@ -224,7 +237,8 @@ class WiredSession(
         setState(WiredState.OpeningNetwork)
         awaitPermission(device, UsbStage.USB_NETWORK, config.timeouts.usbNetworkPermissionMs) { openNetwork(it) }
         // 趁用户看授权框（或系统自动授权）的工夫先把 TUN 建好；授权结果排在这之后处理。
-        ensureTunnel()
+        // 用户态协议栈模式不需要 TUN。
+        if (config.networkMode == WiredSessionConfig.NetworkMode.VPN_TUN) ensureTunnel()
     }
 
     private fun ensureTunnel(): Boolean {
@@ -253,7 +267,12 @@ class WiredSession(
 
     private fun openNetwork(device: UsbDevice) {
         val usb = usbManager ?: return
-        val tunnel = vpnTunnel ?: return
+        // TUN 模式必须先有 TUN（在 onNcmDevice 里已经提前建好）；没有说明建失败了，不该走到这里。
+        val tunnel = if (config.networkMode == WiredSessionConfig.NetworkMode.VPN_TUN) {
+            vpnTunnel ?: return end(WiredEndReason.VPN_FAILED, "TUN 还没建好")
+        } else {
+            null
+        }
         setState(WiredState.OpeningNetwork)
         val link = try {
             NcmUsbLink.open(usb, device, Build.VERSION.SDK_INT) { log(it) }
@@ -261,6 +280,12 @@ class WiredSession(
             return end(WiredEndReason.USB_NETWORK_UNUSABLE, e.message)
         }
         usbLink = link
+
+        // 用户态协议栈模式：不建 TUN，把链路直接交给上层（UsbSocketRunner 会自己收发帧）。
+        if (tunnel == null) {
+            return openUserStack(link)
+        }
+
         val endpoint = EthernetEndpoint(config.carAddress.address, config.carMac)
         val path = NcmDataPath(link, tunnel.tunnel, endpoint, dataPathListener)
         dataPath = path
@@ -274,6 +299,31 @@ class WiredSession(
         path.start()
         enterPhase(Phase.CONNECTED)
         log("开始收发")
+        setState(WiredState.Connected(network))
+        scheduleStatsLog()
+    }
+
+    /**
+     * 用户态协议栈模式：把 USB 链路交给上层，由它自己跑 TCP 并收发帧。
+     *
+     * 这里只负责告诉回调"链路好了"，之后所有数据都由 [Callback.onUsbLinkReady] 的接收者处理。
+     * 不建 TUN、不碰内核网络栈，所以不需要任何特权。
+     */
+    private fun openUserStack(link: NtbPort) {
+        val network = WiredNetwork(
+            config.carAddress,
+            config.prefixLength,
+            { null },
+            { NcmDataPath.Stats.EMPTY },
+        )
+        try {
+            callback.onUsbLinkReady(network, link)
+        } catch (e: Exception) {
+            return end(WiredEndReason.ERROR, "onUsbLinkReady 出错: ${e.javaClass.simpleName}: ${e.message}")
+        }
+        if (stopRequested) return end(WiredEndReason.STOPPED)
+        enterPhase(Phase.CONNECTED)
+        log("用户态协议栈模式：链路已交给上层，不建 TUN")
         setState(WiredState.Connected(network))
         scheduleStatsLog()
     }
@@ -428,11 +478,11 @@ class WiredSession(
     private fun setState(next: WiredState) {
         if (next == state) return
         state = next
-        Log.i(TAG, "状态 $next")
+        DiagLog.i(TAG, "状态 $next")
         try {
             callback.onStateChanged(next)
         } catch (e: RuntimeException) {
-            Log.e(TAG, "onStateChanged 出错", e)
+            DiagLog.e(TAG, "onStateChanged 出错", e)
         }
     }
 
@@ -441,7 +491,7 @@ class WiredSession(
         handler?.postDelayed(object : Runnable {
             override fun run() {
                 if (phaseToken != token) return
-                dataPath?.let { Log.i(TAG, "流量 ${it.stats()}") }
+                dataPath?.let { DiagLog.i(TAG, "流量 ${it.stats()}") }
                 handler?.postDelayed(this, STATS_INTERVAL_MS)
             }
         }, STATS_INTERVAL_MS)
@@ -487,7 +537,7 @@ class WiredSession(
     }
 
     private fun log(message: String) {
-        Log.i(TAG, message)
+        DiagLog.i(TAG, message)
     }
 
     private companion object {
