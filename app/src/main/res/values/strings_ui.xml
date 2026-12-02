@@ -3,9 +3,9 @@
     <!-- 首页：一张「连接手机」卡片（两种连法 + 开始连接），页脚是当前模式和版本 -->
     <string name="home_connect_start">开始连接</string>
     <!-- 「开始连接」左边的一键回连：不弹选手机，直接拨上次连成功的那台（和设置页「让车机连这台手机」同一套动作） -->
-    <string name="home_quick_connect">快速连接</string>
-    <string name="home_quick_connect_note">快速连接：直接连上次那台手机（%1$s），不用扫码。</string>
-    <string name="home_quick_connect_none">快速连接还没有可连的手机：先用「开始连接」扫码连一次，之后就能一键回连。</string>
+    <string name="home_quick_connect">快速回连</string>
+    <string name="home_quick_connect_note">快速回连：直接连上次那台手机（%1$s），不用扫码。</string>
+    <string name="home_quick_connect_none">快速回连还没有可连的手机：先用「开始连接」扫码连一次，之后就能一键回连。</string>
     <string name="home_quick_connect_toast">车机正在连 %1$s…</string>
     <!-- 读不到手机蓝牙名时，界面上用打码的地址代替（车主能对上是哪台，又不把完整地址摆在屏幕上） -->
     <string name="phone_label_unknown">蓝牙地址 %1$s</string>

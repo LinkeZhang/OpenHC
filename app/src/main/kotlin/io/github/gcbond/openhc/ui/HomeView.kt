@@ -49,7 +49,7 @@ internal class WirelessActions(
     /** 扫码卡片右上角的快捷切换：在「车机开热点」和「5 GHz 直连」之间换（改设置并重画）。 */
     val onSwitchWirelessMode: (Boolean) -> Unit = {},
     /**
-     * 「快速连接」：不弹选手机，直接拨上次连成功的那台（和设置页「让车机连这台手机」同一套动作）。
+     * 「快速回连」：不弹选手机，直接拨上次连成功的那台（和设置页「让车机连这台手机」同一套动作）。
      * 还没连成功过手机时由调用方提示一句，这里不做判断。
      */
     val onQuickConnect: () -> Unit = {},
@@ -272,9 +272,9 @@ internal class HomeView(context: Context) : ScrollView(context) {
         wirelessActions: WirelessActions,
         onShowProjection: () -> Unit,
         fill: Boolean,
-        /** 上次连成功的那台手机的蓝牙地址（「快速连接」拨它）。还没连成功过是 null。 */
+        /** 上次连成功的那台手机的蓝牙地址（「快速回连」拨它）。还没连成功过是 null。 */
         lastPhone: String?,
-        /** 设置里开着「首页显示『快速连接』」。 */
+        /** 设置里开着「首页显示『快速回连』」。 */
         quickConnect: Boolean,
     ): View {
         val inner = context.column().apply { gravity = Gravity.CENTER_HORIZONTAL }
@@ -474,7 +474,7 @@ internal class HomeView(context: Context) : ScrollView(context) {
             inner.addView(line(context.getString(R.string.home_connect_wired_only_note), Palette.Muted))
         } else {
             inner.addView(line(context.getString(R.string.wireless_tagline) + " " + wirelessNetworkText(context, wireless, wifiDirect), Palette.Muted))
-            // 「快速连接」只在设置里开了才显示，说明也只在这时写：拨的是哪台，连成功过一次以后才写得出名字。
+            // 「快速回连」只在设置里开了才显示，说明也只在这时写：拨的是哪台，连成功过一次以后才写得出名字。
             if (quickConnect) {
                 inner.addView(
                     line(
@@ -626,7 +626,7 @@ internal class HomeView(context: Context) : ScrollView(context) {
         return buttons
     }
 
-    /** 空闲时的按钮：「快速连接」+「开始连接」；缺权限、蓝牙没开等时换成去处理的按钮。 */
+    /** 空闲时的按钮：「快速回连」+「开始连接」；缺权限、蓝牙没开等时换成去处理的按钮。 */
     private fun idleButtons(
         wired: ConnectionUiState,
         wireless: WirelessUiState,
@@ -669,7 +669,7 @@ internal class HomeView(context: Context) : ScrollView(context) {
         quickConnect: Boolean,
     ): List<View> {
         val start = context.getString(R.string.home_connect_start)
-        // 「快速连接」：直接拨上次连成功的那台，不弹选手机。还没有连成功过的手机时按钮也在，点了一行提示怎么先连一次。
+        // 「快速回连」：直接拨上次连成功的那台，不弹选手机。还没有连成功过的手机时按钮也在，点了一行提示怎么先连一次。
         val quick = pillButton(
             context,
             context.getString(R.string.home_quick_connect),
@@ -698,7 +698,7 @@ internal class HomeView(context: Context) : ScrollView(context) {
                 listOf(pillButton(context, context.getString(R.string.wireless_action_fill_bt), onClick = actions.onOpenSettings))
             is WirelessNotice.TrustStoreCorrupt ->
                 listOf(pillButton(context, context.getString(R.string.action_reset_trust), onClick = actions.onResetTrustStore))
-            // 正常空闲：设置里开了「首页显示『快速连接』」才在左边放它（拨上次那台），右边「开始连接」扫码。
+            // 正常空闲：设置里开了「首页显示『快速回连』」才在左边放它（拨上次那台），右边「开始连接」扫码。
             // 没开时「开始连接」独占一行。
             else -> if (quickConnect) {
                 // 两个按钮并排、各占一半：都用 pillButton 的 minWidth 会叠起来超过卡片宽，窄屏上文字被挤成竖排。
@@ -715,7 +715,7 @@ internal class HomeView(context: Context) : ScrollView(context) {
     }
 
     /**
-     * 「快速连接」和「开始连接」跟上面两种连法对齐：
+     * 「快速回连」和「开始连接」跟上面两种连法对齐：
      * 宽屏时两张卡片并排，这排按钮就按同样的总宽、同样的间距各占一半，左右边线和中间缝隙都压在卡片上；
      * 窄屏时卡片是上下两张满宽，按钮也上下排、各自满宽。
      */

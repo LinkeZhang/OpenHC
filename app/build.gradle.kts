@@ -63,10 +63,11 @@ android {
         // 0.3.3（313）：HandlerThread.quitSafely 是 API 18 才有的方法，安卓 4.2.2 车机上直接调会
         // NoSuchMethodError 闪退；统一收进 PlatformCompat.quitThread（低版本退化成 quit()），
         // 补上 CarHotspot、WifiDirectGroup 两处漏掉的版本判断。
-        // 0.3.3（315）：首页「快速连接」默认改成关闭（不少车机拨不通，留着容易被误点）。
+        // 0.3.3（315）：首页「快速回连」默认改成关闭（不少车机拨不通，留着容易被误点）。
+        // 0.3.3（316）：文案「快速连接」→「快速回连」（拨的是上次连成功过的那台，叫回连才准）。
         // 314：设置里加「有线连接方式」三档——自动（默认，有 VPN 授权走 TUN，没有降级到用户态协议栈）/
         // 总是 TUN / 总是用户态协议栈。车机上常开代理（Clash 之类）时选「用户态协议栈」，两者不抢 VPN。
-        versionCode = 315
+        versionCode = 316
         versionName = "0.3.3-android4"
         // 方法数超过 64K，安卓 4.x 要用 MultiDex 分包（5.0 起系统自带）。
         multiDexEnabled = true

@@ -26,11 +26,11 @@ internal class WirelessStartFlow(
     private val settings by lazy { AppSettings(activity) }
     private val wirelessPrefs by lazy { WirelessPreferences(activity) }
 
-    /** 申请权限期间要记住的那次拨号（设置页「让车机连这台手机」/ 首页「快速连接」），连同它在日志里怎么称呼。 */
+    /** 申请权限期间要记住的那次拨号（设置页「让车机连这台手机」/ 首页「快速回连」），连同它在日志里怎么称呼。 */
     private var pendingReconnect: Pair<String, String>? = null
 
     /**
-     * 车机主动去连 [address] 这台手机（设置页「让车机连这台手机」、首页「快速连接」共用）。权限齐了直接拨，
+     * 车机主动去连 [address] 这台手机（设置页「让车机连这台手机」、首页「快速回连」共用）。权限齐了直接拨，
      * 缺就先申请（和 [start] 同一套），回来以后补上这次拨号。[why] 只用来在日志里区分是谁触发的。
      */
     fun reconnect(address: String, why: String = "设置页指定") {

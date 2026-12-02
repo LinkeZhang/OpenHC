@@ -466,7 +466,7 @@ internal class SettingsView(context: Context) : ScrollView(context) {
             rebuild()
         }
 
-        // 首页显示「快速连接」（默认开）。
+        // 首页显示「快速回连」（默认开）。
         rows += switchRow(
             context = context,
             title = context.getString(R.string.settings_wireless_quick_connect),
