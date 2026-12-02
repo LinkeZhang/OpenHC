@@ -104,11 +104,19 @@ internal class NcmUsbLink private constructor(
                 // 否则抢回来也收不到数据（和 open 里那次切换是同一件事）。
                 if (!setInterfaceCompat(connection, dataInterface, dataAlternateSetting)) {
                     lastError = "接口抢回来了，但数据口切不回备用 $dataAlternateSetting"
-                    false
-                } else {
-                    lastError = "接口曾被别的进程抢走，已重新抢占"
-                    true
+                    return false
                 }
+                // 端点 HALT 也要清：抢接口时如果对方正在传输，端点会被置成 HALT，
+                // 之后每次 bulkTransfer 都立刻返回 -1（0ms），光把接口 claim 回来是不够的。
+                // 实测（2026-12-02 日志）reclaim 成功但读仍是 0ms -1，就是这个原因。
+                val inCleared = clearHaltCompat(connection, bulkIn.address)
+                val outCleared = clearHaltCompat(connection, bulkOut.address)
+                if (!inCleared || !outCleared) {
+                    lastError = "接口抢回来了，但端点 HALT 清不掉（IN $inCleared，OUT $outCleared）"
+                    return false
+                }
+                lastError = "接口曾被别的进程抢走，已重新抢占并清掉端点 HALT"
+                true
             }
         } catch (e: RuntimeException) {
             lastError = "重新抢占接口抛异常：${e.javaClass.simpleName}: ${e.message}"
@@ -134,6 +142,38 @@ internal class NcmUsbLink private constructor(
         /** USB 标准请求 SET_INTERFACE：bmRequestType 0x01（标准、接口、出）、bRequest 0x0B。 */
         private const val SET_INTERFACE_REQUEST_TYPE = 0x01
         private const val SET_INTERFACE_REQUEST = 0x0B
+
+        /** USB 标准请求 CLEAR_FEATURE(ENDPOINT_HALT)：bmRequestType 0x02（标准、端点、出）、bRequest 0x01、wValue 0。 */
+        private const val CLEAR_FEATURE_REQUEST_TYPE = 0x02
+        private const val CLEAR_FEATURE_ENDPOINT_HALT = 0x01
+        private const val ENDPOINT_HALT_FEATURE = 0x0000
+
+        /**
+         * 清掉端点的 HALT（STALL）状态。
+         *
+         * 为什么必须有：端点一旦 HALT，之后每一次 `bulkTransfer` 都会**立刻**返回 -1（耗时 0ms，
+         * 而不是等满超时）。日志上就是「读返回 -1，只用了 0ms」连刷，怎么重试都没用。
+         *
+         * 谁会把端点弄 HALT：喵驾这类系统级应用（`sharedUserId=android.uid.system`）不经 USB 授权直接操作
+         * usbfs，在我们收发期间抢走接口；如果它抢的时候传输正进行到一半，端点就被置成 HALT。
+         * 我们把接口 claim 回来（[reclaim]）时，接口归属恢复了，**但端点状态还是 HALT**——所以光 reclaim 不够。
+         *
+         * 安卓没有公开的 clearHalt API（`UsbDeviceConnection` 只有 bulkTransfer/controlTransfer），
+         * 只能用标准请求 CLEAR_FEATURE 走 controlTransfer。
+         */
+        private fun clearHaltCompat(connection: UsbDeviceConnection, endpointAddress: Int): Boolean = try {
+            connection.controlTransfer(
+                CLEAR_FEATURE_REQUEST_TYPE,
+                CLEAR_FEATURE_ENDPOINT_HALT,
+                ENDPOINT_HALT_FEATURE,
+                endpointAddress,
+                null,
+                0,
+                CONTROL_TIMEOUT_MS,
+            ) >= 0
+        } catch (e: RuntimeException) {
+            false
+        }
         private const val CONTROL_TIMEOUT_MS = 1000
         private const val NOTIFICATION_TIMEOUT_MS = 300
         private const val DEFAULT_ZLP_PACKET_SIZE = 512
@@ -219,6 +259,14 @@ internal class NcmUsbLink private constructor(
                 }
                 if (!setInterfaceCompat(connection, dataActive, activeAlternate)) {
                     throw IOException("数据口切到备用 $activeAlternate 失败")
+                }
+                // 端点可能是 HALT 状态进来的：上一个持有者（喵驾这类系统级应用）被我们踢开时，
+                // 如果它正在传输，端点就留在 HALT，之后每次 bulkTransfer 都立刻返回 -1（0ms，不是超时）。
+                // 实测日志里「读返回 -1，只用了 1ms」从第 1 次就是这个样子，所以 open 阶段必须清一次。
+                val inCleared = clearHaltCompat(connection, bulkIn.address)
+                val outCleared = clearHaltCompat(connection, bulkOut.address)
+                if (!inCleared || !outCleared) {
+                    log("端点 HALT 清不掉（IN $inCleared，OUT $outCleared），继续试")
                 }
                 notification?.let {
                     // 手机切好后会在通知端点上报连接状态与速率；读掉一条，与实测通过的做法一致。读不到也不要紧。

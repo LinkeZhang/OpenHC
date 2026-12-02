@@ -272,6 +272,9 @@ class NcmDataPath(
         val sink = Ntb16.DatagramSink { frame, offset, length -> handleFrame(frame, offset, length, output) }
         var consecutiveErrors = 0
         var firstErrorAt = 0L
+        // 已经 reclaim 过几次。喵驾这类系统级应用会反复抢接口，一次抢不回来不等于链路死了，
+        // 但也不能无限重试（设备真拔了就白转）。
+        var reclaimAttempts = 0
         val startedAt = System.currentTimeMillis()
         try {
             while (running.get()) {
@@ -295,9 +298,11 @@ class NcmDataPath(
                         // 断之前先试着把接口抢回来：车机上常有系统级投屏应用（系统 uid，能直接操作 usbfs）
                         // 在我们收发期间把数据口抢走，表现就是读一直失败，但设备和权限都还在。
                         val errorPort = port as? NtbPortError
-                        if (errorPort != null && errorPort.reclaim()) {
+                        if (errorPort != null && reclaimAttempts < MAX_RECLAIM_ATTEMPTS && errorPort.reclaim()) {
+                            reclaimAttempts++
                             milestone(Milestone.USB_INTERFACE_RECLAIMED, errorPort.lastError ?: "")
                             consecutiveErrors = 0
+                            firstErrorAt = 0L
                             continue
                         }
                         linkDown(LinkDown.USB_LINK_LOST)
@@ -433,5 +438,14 @@ class NcmDataPath(
 
         /** 收方向线程自己发出的帧（ARP 应答）的上限。 */
         private const val MAX_REPLY_FRAME = Ethernet.HEADER_LENGTH + Arp.LENGTH
+
+        /**
+         * 一次连接里最多 reclaim 几次。
+         *
+         * 喵驾这类系统级应用（系统 uid，不经 USB 授权直接操作 usbfs）会反复抢 NCM 数据口，
+         * 抢的时候如果传输正在进行，端点会留在 HALT。实测（2026-12-02）每次 reclaim 都"成功"但读还是 0ms -1，
+         * 根因是没清 HALT；清掉之后应该能真正恢复。留 5 次余量：真被反复抢也够撑到用户察觉。
+         */
+        private const val MAX_RECLAIM_ATTEMPTS = 5
     }
 }

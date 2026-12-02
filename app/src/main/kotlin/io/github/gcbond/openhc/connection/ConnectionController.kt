@@ -44,6 +44,8 @@ import io.github.gcbond.openhc.settings.AudioPreferences
 import io.github.gcbond.openhc.settings.ClarityPreferences
 import io.github.gcbond.openhc.settings.MediaKeyPreferences
 import io.github.gcbond.openhc.settings.VideoPreferences
+import io.github.gcbond.openhc.settings.WiredNetworkPreferences
+import io.github.gcbond.openhc.settings.WiredRoutePolicy
 import io.github.gcbond.openhc.trust.FileTrustStore
 import io.github.gcbond.openhc.trust.TrustStoreCorruptException
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -181,6 +183,16 @@ class ConnectionController(context: Context) {
     /** 车机上插着华为 / 荣耀手机（首页据此给出「连接插着的手机」）。任意线程可调。 */
     fun phonePlugged(): Boolean = phonePresent()
 
+    /**
+     * 界面回到前台：正在等 USB 授权的话补一次。
+     *
+     * 车机上插线常被别的应用抢到前台，用户去关掉它时系统的授权框会被当成「取消」，或者用户压根没点。
+     * 这里让平台层立刻复查授权、没给就重新弹框，用户不用自己发现「卡住了」再去拔线。
+     */
+    fun onUiForeground() = post {
+        attempt?.wired?.onUiForeground()
+    }
+
     /** 等拔线重插时，用户坚持马上再试（例如手机其实已经换过）。 */
     fun retryNow() = post {
         if (attempt != null) return@post
@@ -315,11 +327,11 @@ class ConnectionController(context: Context) {
             IdentityLoader.Result.Missing -> return block(Notice.IdentityMissing)
             is IdentityLoader.Result.Invalid -> return block(Notice.IdentityInvalid(loaded.reason))
         }
-        // VPN 授权不是前提：有线连接在 startWired 里按 VpnConsent.isGranted 选实现——
-        // 有授权走 TUN（内核转发），没有就走用户态协议栈（不建 TUN、不需要任何特权）。
-        // 这里只记一笔，方便对着诊断日志看这次走的是哪条路。
+        // 有线走哪条路由设置决定（自动 / 总是 TUN / 总是用户态协议栈，见 WiredRoutePolicy）。
+        // VPN 授权不是前提：自动模式下没授权就降级到用户态协议栈。这里只记一笔，方便对着诊断日志看这次走的是哪条路。
         val vpnGranted = VpnConsent.isGranted(app)
-        DiagLog.i(TAG, "VPN 授权：${if (vpnGranted) "有（有线走 TUN）" else "无（有线走用户态协议栈）"}")
+        val wiredRoute = WiredRoutePolicy.decide(WiredNetworkPreferences(app).mode, vpnGranted)
+        DiagLog.i(TAG, "VPN 授权：${if (vpnGranted) "有" else "无"}；有线方式：${wiredRoute.reason}")
         val trustStore = try {
             FileTrustStore.open(trustDir)
         } catch (e: TrustStoreCorruptException) {
@@ -329,17 +341,34 @@ class ConnectionController(context: Context) {
         }
         val bluetooth = BluetoothAddressPolicy.choose(DeviceInfo.systemBluetoothAddress(app), settings.manualBluetoothAddress)
         val fullScreen = settings.fullScreen
+        val videoPrefs = VideoPreferences(app)
+        val screen = DisplayArea.screenFor(app, fullScreen)
+        val decoderMaxFps = DisplayPlan.decoderMaxFps(screen, videoPrefs.softwareDecode)
         val display = try {
-            DisplayPlan.resolve(DisplayArea.screenFor(app, fullScreen), ResolutionChoice.Auto, settings.fps, settings.uiScalePercent)
+            DisplayPlan.resolve(
+                screen,
+                ResolutionChoice.Auto,
+                settings.fps,
+                settings.uiScalePercent,
+                softwareDecode = videoPrefs.softwareDecode,
+                decoderMaxFps = decoderMaxFps,
+            )
         } catch (e: IllegalArgumentException) {
             return block(Notice.StartFailed("屏幕参数不对：${e.message}"))
         }
         DisplayArea.activeFullScreen = fullScreen
         val clarity = ClarityPreferences(app).clarity
-        val port = try {
-            pickControlPort()
-        } catch (e: IOException) {
-            return block(Notice.StartFailed("找不到能用的端口：${e.message}"))
+        // 上次发出去的 carInfo 还没收尾（进程被杀过）：必须复用那个端口，手机是拿它来连的，换端口连不上。
+        val resumePort = settings.pendingControlPort
+        val port = if (resumePort > 0) {
+            DiagLog.i(TAG, "接管上次没完成的连接：复用控制端口 $resumePort（手机可能已经切成 USB 网卡）")
+            resumePort
+        } else {
+            try {
+                pickControlPort()
+            } catch (e: IOException) {
+                return block(Notice.StartFailed("找不到能用的端口：${e.message}"))
+            }
         }
         val audio = AudioPreferences(app).toSettings()
         val micGranted = MicPermission.granted(app)
@@ -364,13 +393,15 @@ class ConnectionController(context: Context) {
         if (!requestForeground()) return block(Notice.StartFailed(FOREGROUND_FAILED))
 
         val grace = UsbAutoConnectPolicy.permissionGraceMs(UsbAutoConnect.isEnabled(app), settings.usbAttachAccepted)
-        val current = Attempt(++attemptCounter, identity, config, grace)
+        val current = Attempt(++attemptCounter, identity, config, grace, resumePort)
         attempt = current
         inputTarget = current
         DiagLog.i(
             TAG,
             "第 ${current.id} 次连接：蓝牙地址来源 ${bluetooth.source}，deviceId ${config.deviceId.take(4)}…，" +
                 "画布 ${display.width}x${display.height}@${display.fps} dpi ${display.dpi}（界面大小 ${settings.uiScalePercent}%）GOP ${display.gop}" +
+                "，解码 ${if (videoPrefs.softwareDecode) "软件" else "硬件优先"}" +
+                "（解码器上限 ${decoderMaxFps.let { if (it > 0) "$it 帧" else "查不到" }}）" +
                 "（全屏${if (DisplayArea.activeFullScreen) "开" else "关，让出底部导航栏 ${DisplayArea.navigationBarHeight(app)} 像素"}），控制端口 $port，" +
                 "已配对手机 ${trustStore.peerCount} 台，USB 授权宽限 ${grace}ms",
         )
@@ -413,6 +444,8 @@ class ConnectionController(context: Context) {
         val identity: IdentityAssets,
         val config: ReceiverConfig,
         val permissionGraceMs: Long,
+        /** 接管上一次没完成的连接时要复用的控制端口；0 表示正常从头开始。 */
+        val resumePort: Int = 0,
     ) {
         val sink = ForwardingSink()
 
@@ -595,12 +628,12 @@ class ConnectionController(context: Context) {
             teardown(current)
             return
         }
-        // 没有可用 VPN 的车机（安卓 4 常见）走用户态协议栈：不建 TUN，自己跑 TCP。
-        val useUserStack = !VpnConsent.isGranted(app)
+        // 走哪条路由设置决定（自动 / 总是 TUN / 总是用户态协议栈）。自动模式下没有 VPN 授权就降级到用户态协议栈。
+        val route = WiredRoutePolicy.decide(WiredNetworkPreferences(app).mode, VpnConsent.isGranted(app))
         val wiredConfig = WiredSessionConfig(
             carInfo = carInfo,
             carAddress = CAR_ADDRESS,
-            networkMode = if (useUserStack) {
+            networkMode = if (route.userStack) {
                 WiredSessionConfig.NetworkMode.USER_STACK
             } else {
                 WiredSessionConfig.NetworkMode.VPN_TUN
@@ -608,10 +641,14 @@ class ConnectionController(context: Context) {
             timeouts = WiredTimeouts(permissionGraceMs = current.permissionGraceMs),
             vpnSessionName = VPN_SESSION_NAME,
             vpnConfigureIntent = AppIntents.openApp(app),
+            resumePort = current.resumePort,
         )
-        if (useUserStack) {
-            DiagLog.i(TAG, "VPN 不可用，改用用户态协议栈（不建 TUN，不需要特权）")
+        DiagLog.i(TAG, "有线方式：${route.reason}")
+        if (route.userStack) {
+            DiagLog.i(TAG, "走用户态协议栈（不建 TUN，不需要特权）")
         }
+        // 先记下端口再发 carInfo：万一本进程在手机切成网卡之后被杀，下次启动靠它接管（见 Attempt.resumePort）。
+        settings.pendingControlPort = port
         val wired = WiredSession(app, wiredConfig, object : WiredSession.Callback {
             override fun onStateChanged(state: WiredState) {
                 post { onWiredState(current, state) }
@@ -784,6 +821,8 @@ class ConnectionController(context: Context) {
                 else -> "手机已经拔下够久，可以直接再插"
             },
         )
+        // 这次连接彻底结束了：待接管的端口不再有效（手机那边也会自己退回普通状态）。
+        settings.pendingControlPort = 0
         if (replugPending) gate.arm(SystemClock.elapsedRealtime(), phonePresent())
         if (!keepConnecting) connectionWanted = false
         apply(ConnectionSignal.AttemptFinished(cause, replugPending, keepConnecting))

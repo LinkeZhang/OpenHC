@@ -96,6 +96,14 @@ class UsbSocketRunner(
         val minErrorDurationMillis: Long = 1_500,
         /** 单个以太网帧的上限（MTU 1500 足够，留些余量）。 */
         val maxFrameBytes: Int = 2048,
+        /**
+         * 待发 NTB 队列的上限（块数）。
+         *
+         * 发送在单独的线程上做，队列是协议线程和发送线程之间的缓冲。手机收得慢时队列会积压，
+         * 积到上限就丢最老的帧——投屏丢几帧比把协议线程堵死（画面卡住、保活判死断连）好得多。
+         * 一帧一块，投屏满速约 60 帧/秒，128 块相当于 2 秒的余量。
+         */
+        val maxQueuedBlocks: Int = 128,
     )
 
     /** 一个 [SessionAction] 分配的 id 对应什么。 */
@@ -165,6 +173,16 @@ class UsbSocketRunner(
     private val sequence = AtomicInteger(0)
     private val sendLock = Any()
 
+    /** [deliverReceivedData] 复用的读缓冲和 TCP 资源快照（只在协议线程上用，不用加锁保护内容）。 */
+    private val readBuffer = ByteArray(options.readBufferBytes)
+    private val tcpSnapshot = ArrayList<Resource.Tcp>()
+
+    /** 协议线程组好的 NTB，等 [sendLoop] 写进 USB。 */
+    private val outboundBlocks = java.util.concurrent.LinkedBlockingQueue<ByteArray>()
+    private var sendThread: Thread? = null
+    private val droppedBlocks = AtomicLong()
+    private val failedSends = AtomicLong()
+
     // ------------------------------------------------------------------ 生命周期
 
     /** 启动接收线程和协议线程。只能调用一次。 */
@@ -182,6 +200,11 @@ class UsbSocketRunner(
         protocol.isDaemon = true
         loopThread = protocol
         protocol.start()
+
+        val sender = Thread({ sendLoop() }, "${options.threadName}-send")
+        sender.isDaemon = true
+        sendThread = sender
+        sender.start()
     }
 
     /** 请求结束会话（非阻塞）。 */
@@ -219,6 +242,15 @@ class UsbSocketRunner(
                 Thread.currentThread().interrupt()
             }
         }
+        // 发送线程用 200ms 轮询等队列，running=false 之后最多再跑一轮就退出。
+        sendThread?.let { thread ->
+            try {
+                thread.join(options.stopGraceMillis)
+            } catch (e: InterruptedException) {
+                Thread.currentThread().interrupt()
+            }
+        }
+        outboundBlocks.clear()
     }
 
     // ------------------------------------------------------------------ 接收线程
@@ -350,7 +382,10 @@ class UsbSocketRunner(
         val handled = handledFrames.incrementAndGet()
         try {
             val result = endpoint.handleFromPhone(frame.data, 0, frame.length, endpointOutput)
-            if (handled <= 20L || result != EthernetEndpoint.Inbound.ARP_IGNORED) {
+            // 只在前 20 帧打明细（握手那几帧，排查最有用）。以前条件是「非 ARP 忽略就打」，等于每个 TCP
+            // 数据帧都打一条：投屏时每秒几十帧，日志刷爆 logcat（chatty 开始丢日志）、还要写诊断文件，
+            // 协议线程被拖慢，画面跟着卡。后面的帧只走计数器，见 receiveLoop 的「累计收到」。
+            if (handled <= 20L) {
                 options.log("收到帧：${describeFrame(frame)} → $result")
             }
         } catch (e: Exception) {
@@ -427,23 +462,37 @@ class UsbSocketRunner(
         deliverDatagrams(nowMillis)
 
         // 4. 栈里已关闭的连接 → 通知会话。
-        for (tuple in stack.takeClosedTuples()) {
-            val id = findTcpId(tuple) ?: continue
+        // 带上原因（RST / 重传耗尽 / 挥手完成 / TIME_WAIT 到期）：以前只通知「关了一条」，
+        // 「连上一会儿自己断」时完全看不出是手机主动断、还是我们的包没发出去、还是保活判死。
+        for (closed in stack.takeClosedConnections()) {
+            val id = findTcpId(closed.tuple) ?: continue
             synchronized(lock) { resources.remove(id) }
+            val reason = "${closed.tuple}：${closed.reason}"
+            options.log("连接已关闭 —— $reason")
             execute(session.onClosed(id, nowMillis))
         }
     }
 
     /** 把各条连接上收到的数据交给会话。 */
     private fun deliverReceivedData(nowMillis: Long) {
-        val tcpResources: List<Resource.Tcp> =
-            synchronized(lock) { resources.values.filterIsInstance<Resource.Tcp>() }
-        val buffer = ByteArray(options.readBufferBytes)
+        // 复用同一块读缓冲：以前每帧都新建 64KB 数组（投屏 30+ 帧/秒 ≈ 每秒 2MB），
+        // GC 一忙画面就卡、就不跟手。这里只分配一次，后面一直用它。
+        val buffer = readBuffer
+        // 资源表可能在这个线程之外被改（execute 里 accept 新连接），先取一份快照，但快照列表也复用。
+        val tcpResources: List<Resource.Tcp>
+        synchronized(lock) {
+            tcpSnapshot.clear()
+            for (resource in resources.values) {
+                if (resource is Resource.Tcp) tcpSnapshot.add(resource)
+            }
+            tcpResources = tcpSnapshot
+        }
         for (resource in tcpResources) {
             val connection = stack.connectionByTuple(resource.tuple) ?: continue
             while (true) {
                 val count = connection.read(buffer)
                 if (count <= 0) break
+                // 只有真的读满整块时才复制：短读直接用 copyOf(count)，和以前行为一致。
                 val data = if (count == buffer.size) buffer.copyOf() else buffer.copyOf(count)
                 execute(session.onData(resource.id, data, 0, data.size, nowMillis))
             }
@@ -517,13 +566,17 @@ class UsbSocketRunner(
         }
     }
 
-    /** 把一个以太网帧组成 NTB 发到 USB。 */
     /**
-     * 一个以太网帧 → 一块 NTB → USB。
+     * 一个以太网帧 → 一块 NTB → 交给发送线程。
      *
      * **NTB 头必须由 [Ntb16.frameInPlace] 写**：签名、块长度、序号、NDP16 都在里面，
      * 只把数据拷进去、头留 0 的话手机收到会当垃圾丢掉（ARP 应答发不出去就是这么来的）。
-     * 序号和发送在同一把锁里，保证按实际发送顺序递增（和 [NcmDataPath] 的做法一致）。
+     * 序号在组帧时（协议线程上，[sendLock] 里）就取，保证和实际发送顺序一致。
+     *
+     * **写 USB 不在协议线程上做**：`bulkTransfer` 是同步的，OUT 端点一忙（手机收得慢、端点 NAK）
+     * 就要等到超时才返回。以前它直接在这里调，整个协议线程跟着停——读帧、推进栈、跑保活全停，
+     * 表现就是画面卡住不跟手，停够 10 秒保活判死、连接自己断掉。现在只组帧入队，由 [sendLoop]
+     * 那条线程去写；队列有上限，积压到上限说明链路真堵了，丢掉最老的帧（投屏丢帧比卡死好）。
      */
     private fun sendEthernetFrame(frame: ByteArray, offset: Int, length: Int) {
         if (length <= 0 || length > options.maxFrameBytes) return
@@ -535,19 +588,43 @@ class UsbSocketRunner(
         }
         val buffer = ByteArray(block)
         System.arraycopy(frame, offset, buffer, layout.datagramOffset, length)
-        val ok = try {
-            synchronized(sendLock) {
-                Ntb16.frameInPlace(buffer, layout, length, sequence.getAndIncrement(), link.zlpPacketSize)
-                link.send(buffer, block, SEND_TIMEOUT_MILLIS)
-            }
-        } catch (e: Exception) {
-            options.log("发帧出错：${describe(e)}")
-            false
+        synchronized(sendLock) {
+            Ntb16.frameInPlace(buffer, layout, length, sequence.getAndIncrement(), link.zlpPacketSize)
         }
-        if (ok) {
-            framesToPhone.incrementAndGet()
-        } else {
-            options.log("发帧失败（$length 字节），已丢弃")
+        // 队列满就丢最老的：协议线程绝不能因为发送而阻塞。
+        while (outboundBlocks.size >= options.maxQueuedBlocks) {
+            outboundBlocks.poll() ?: break
+            droppedBlocks.incrementAndGet()
+        }
+        outboundBlocks.add(buffer)
+    }
+
+    /**
+     * 发送线程：把协议线程组好的 NTB 写进 USB。
+     *
+     * 单独一条线程的意义见 [sendEthernetFrame]：`bulkTransfer` 是同步的，不能占着协议线程。
+     */
+    private fun sendLoop() {
+        while (running.get()) {
+            val block = try {
+                outboundBlocks.poll(200, TimeUnit.MILLISECONDS)
+            } catch (e: InterruptedException) {
+                return
+            } ?: continue
+            val ok = try {
+                link.send(block, block.size, SEND_TIMEOUT_MILLIS)
+            } catch (e: Exception) {
+                options.log("发帧出错：${describe(e)}")
+                false
+            }
+            if (ok) {
+                framesToPhone.incrementAndGet()
+            } else {
+                // 发送失败按次记太吵（链路抖动时会连成串），每 50 次记一条。
+                if (failedSends.incrementAndGet() % 50L == 1L) {
+                    options.log("发帧失败（${block.size} 字节），已丢弃；累计失败 ${failedSends.get()} 次")
+                }
+            }
         }
     }
 

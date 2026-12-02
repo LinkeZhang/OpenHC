@@ -101,6 +101,9 @@ class UserSpaceStack(
     /** 上一条连接被关闭时，上层需要知道的四元组。 */
     private val closedTuples = ArrayList<TcpTuple>()
 
+    /** 已关闭连接的原因，和 [closedTuples] 一一对应；[takeClosedConnections] 取走后清掉。 */
+    private val closeReasons = HashMap<TcpTuple, String>()
+
     /** 自动分配临时端口的游标。 */
     private var ephemeralPort = 49152
 
@@ -190,10 +193,21 @@ class UserSpaceStack(
         return copy
     }
 
-    /** 取走已关闭连接的四元组（上层据此通知应用"对端关了"）。 */
-    fun takeClosedTuples(): List<TcpTuple> {
+    /** 一条已经关闭的连接：四元组 + 为什么关（排查「连上一会儿自己断」时唯一能看的东西）。 */
+    class ClosedConnection(val tuple: TcpTuple, val reason: String)
+
+    /**
+     * 取走已关闭的连接（上层据此通知应用"对端关了"）。
+     *
+     * 带上 [TcpConnection.endReason]：RST、重传耗尽、挥手完成、TIME_WAIT 到期，四种原因的处理完全不同，
+     * 只记「关了一条」等于没记。
+     */
+    fun takeClosedConnections(): List<ClosedConnection> {
         if (closedTuples.isEmpty()) return emptyList()
-        val copy = ArrayList(closedTuples)
+        val copy = ArrayList<ClosedConnection>(closedTuples.size)
+        for (tuple in closedTuples) {
+            copy.add(ClosedConnection(tuple, closeReasons.remove(tuple) ?: "原因未知"))
+        }
         closedTuples.clear()
         return copy
     }
@@ -242,6 +256,7 @@ class UserSpaceStack(
             if (!existing.onSegment(packet, segmentOffset, segmentLength, now)) {
                 connections.remove(tuple)
                 closedTuples.add(tuple)
+                closeReasons[tuple] = existing.endReason
             }
             flushConnection(existing, now)
             return
@@ -268,6 +283,7 @@ class UserSpaceStack(
         if (!connection.onSegment(packet, segmentOffset, segmentLength, now)) {
             connections.remove(tuple)
             closedTuples.add(tuple)
+            closeReasons[tuple] = connection.endReason
             return
         }
         flushConnection(connection, now)
@@ -427,6 +443,7 @@ class UserSpaceStack(
         for ((tuple, connection) in connections) {
             if (!connection.onTimeout(nowMillis)) {
                 dead.add(tuple)
+                closeReasons[tuple] = connection.endReason
             } else {
                 flushConnection(connection, nowMillis)
             }

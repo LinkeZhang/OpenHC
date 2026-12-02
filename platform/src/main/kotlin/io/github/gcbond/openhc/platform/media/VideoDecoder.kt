@@ -15,6 +15,7 @@ import io.github.gcbond.openhc.core.common.MalformedMessageException
 import io.github.gcbond.openhc.core.hisight.AccessUnit
 import io.github.gcbond.openhc.core.hisight.AccessUnitSink
 import io.github.gcbond.openhc.platform.compat.DiagLog
+import io.github.gcbond.openhc.platform.compat.PlatformCompat
 import java.io.Closeable
 import java.io.IOException
 import java.nio.ByteBuffer
@@ -152,12 +153,28 @@ class VideoDecoder @JvmOverloads constructor(
          * 按屏幕刷新的节拍送显（类注释「上屏节拍」），false 是立即送显。运行中可以用 [VideoDecoder.framePacing] 切换。
          */
         val framePacing: Boolean = true,
+        /**
+         * 挑哪一类解码器：硬件优先（默认）或只用软件。硬件解不动时（帧率上不去、延迟越积越高、
+         * 甚至把连接拖断），换成软件解码器通常更稳，见 [DecoderCatalog.Mode]。
+         */
+        val decodeMode: DecoderCatalog.Mode = DecoderCatalog.Mode.AUTO,
+        /**
+         * 送帧队列最多存几帧（[VideoDecoder.queueAccessUnit] 在非解码线程上调用时先进队列）。
+         *
+         * 为什么要有队列：`queueInputBuffer` 是同步的，解码器的输入缓冲被占满时它要等解码器腾出缓冲才返回
+         * （实测 rk3399 硬解 1080p 时一次能卡几秒，内核日志连刷 `stream list full wait`）。送帧是在协议线程上做的，
+         * 卡在这里就等于协议线程停摆：读帧、推进协议栈、回 RTSP 保活全停，手机等不到应答就 TEARDOWN，连接自己断开。
+         * 有了队列，协议线程只做复制和入队，真正送进解码器在解码线程上做。
+         * 队列满说明解码器长期跟不上，丢掉整队、等下一个关键帧重新接（继续排队只会让延迟越积越大）。
+         */
+        val maxQueuedFrames: Int = 8,
     ) {
         init {
             require(statsIntervalMs > 0) { "statsIntervalMs 必须是正数" }
             require(statsLogEvery >= 0) { "statsLogEvery 不能是负数" }
             require(stallTimeoutMs > 0) { "stallTimeoutMs 必须是正数" }
             require(cacheMaxBytes > 0 && cacheMaxFrames > 0) { "缓存上限必须是正数" }
+            require(maxQueuedFrames > 0) { "送帧队列上限必须是正数" }
         }
     }
 
@@ -242,6 +259,15 @@ class VideoDecoder @JvmOverloads constructor(
     // ---------------------------------------------------------------- 送帧线程独占
 
     private val scan = AccessUnitScan()
+
+    /**
+     * 非解码线程送来的帧（协议线程上收到的视频）：先复制进这个队列，由解码线程取出再送进解码器。
+     * 这样协议线程不会被 `queueInputBuffer` 阻塞，见 [Options.maxQueuedFrames]。
+     */
+    private val queueLock = Any()
+    private val queuedFrames = ArrayDeque<QueuedFrame>()
+    private val queuedOverflow = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val queueOverflowHinted = java.util.concurrent.atomic.AtomicBoolean(false)
 
     /** 最近一帧到达的时间（毫秒，任意线程可读），还没收到过为 -1。 */
     @Volatile
@@ -355,7 +381,7 @@ class VideoDecoder @JvmOverloads constructor(
      */
     fun prepare(width: Int, height: Int, fps: Int) {
         lock.withLock { if (fps > 0) hintFps = fps }
-        if (width > 0 && height > 0) handler.post { DecoderCatalog.candidates(width, height) }
+        if (width > 0 && height > 0) handler.post { DecoderCatalog.candidates(width, height, options.decodeMode) }
     }
 
     /**
@@ -424,6 +450,9 @@ class VideoDecoder @JvmOverloads constructor(
      * 送一帧 Annex-B 数据（[onAccessUnit] 的通用版本）。只在调用期间读 [data]（要留的部分复制进缓存），不保留引用；
      * 返回 true 表示收下了：已经送进解码器，或者在缓存里排队等输入缓冲。不等输入缓冲，除了参数越界不会抛异常：
      * 解码器出的问题都在内部恢复，不打断送帧线程。
+     *
+     * 不在解码线程上调用时，帧先复制进送帧队列（上限 [Options.maxQueuedFrames]），由解码线程取出再送，
+     * 调用方（协议线程）不会被 `queueInputBuffer` 阻塞——见 [Options.maxQueuedFrames]。
      * [streamPtsUs] 是码流里的显示时间戳（微秒），只在 [Options.useStreamTimestamps] 打开时使用，负数表示没有。
      * [afterGap]：这一帧之前码流断过档（[ResyncReason.STREAM_GAP]）。
      */
@@ -433,10 +462,82 @@ class VideoDecoder @JvmOverloads constructor(
         if (closed) return false
         lastArrivalMs = now()
         stats.onInput()
+        if (Looper.myLooper() === thread.looper) return feedNow(data, offset, length, streamPtsUs, afterGap)
+        return enqueue(data, offset, length, streamPtsUs, afterGap)
+    }
+
+    /**
+     * 不在解码线程上：复制进队列，让解码线程去送。队列满了整队作废（解码器长期跟不上，继续排队只会让延迟越积越大），
+     * 并且要求从下一个关键帧接上——参考帧已经断了，接着解会花屏。
+     */
+    private fun enqueue(data: ByteArray, offset: Int, length: Int, streamPtsUs: Long, afterGap: Boolean): Boolean {
+        val frame = QueuedFrame.obtain(length)
+        System.arraycopy(data, offset, frame.data, 0, length)
+        frame.streamPtsUs = streamPtsUs
+        frame.afterGap = afterGap
+        val overflow: Int
+        synchronized(queueLock) {
+            if (closed) {
+                frame.release()
+                return false
+            }
+            if (queuedFrames.size >= options.maxQueuedFrames) {
+                overflow = queuedFrames.size
+                // 整队作废的缓冲还回池里，别把池子里的复用额度耗光。
+                while (true) {
+                    val old = queuedFrames.pollFirst() ?: break
+                    old.release()
+                }
+                queuedOverflow.set(true)
+            } else {
+                overflow = 0
+                queuedFrames.addLast(frame)
+            }
+        }
+        if (overflow > 0) {
+            // 队列满了：这一帧也一起丢，等关键帧。解码线程上的 feed 会看到 queuedOverflow。
+            frame.release()
+            stats.onDropped(overflow + 1)
+            DiagLog.w(TAG, "送帧队列满了（${options.maxQueuedFrames} 帧），作废 $overflow 帧，等下一个关键帧")
+            if (queueOverflowHinted.compareAndSet(false, true)) {
+                DiagLog.w(
+                    TAG,
+                    "解码器跟不上送帧速度：画面会越来越不跟手，严重时会拖断连接。" +
+                        "把设置里的「画面流畅度」降到 30 帧，或把「解码方式」改成软件解码，通常能恢复。",
+                )
+            }
+            return false
+        }
+        handler.post(drainQueue)
+        return true
+    }
+
+    /** 解码线程：把队列里的帧依次送进解码器。送完为止，不在队列里等。 */
+    private val drainQueue = object : Runnable {
+        override fun run() {
+            while (true) {
+                val frame = synchronized(queueLock) {
+                    if (closed) return
+                    queuedFrames.pollFirst()
+                } ?: return
+                try {
+                    feedNow(frame.data, 0, frame.length, frame.streamPtsUs, frame.afterGap)
+                } catch (e: RuntimeException) {
+                    DiagLog.w(TAG, "送队列里的帧时出错", e)
+                }
+                frame.release()
+            }
+        }
+    }
+
+    /** 真的送进解码器（解码线程上，或者调用方本来就在解码线程上）。 */
+    private fun feedNow(data: ByteArray, offset: Int, length: Int, streamPtsUs: Long, afterGap: Boolean): Boolean {
         scan.scan(data, offset, length)
         if (scan.sliceCount > 0) stats.onArrival(System.nanoTime(), streamPtsUs)
+        // 队列溢出过：参考帧断了，从关键帧重新接（关键帧之前的一律丢）。
+        val gap = afterGap || consumeQueueOverflow()
         return try {
-            lock.withLock { !closed && feedLocked(data, offset, length, streamPtsUs, afterGap) }
+            lock.withLock { !closed && feedLocked(data, offset, length, streamPtsUs, gap) }
         } catch (e: RuntimeException) {
             DiagLog.w(TAG, "送帧时出现意外异常，释放解码器", e)
             lock.withLock { if (!closed) teardownLocked(ResyncReason.DECODER_ERROR) }
@@ -445,8 +546,46 @@ class VideoDecoder @JvmOverloads constructor(
         }
     }
 
+    private fun consumeQueueOverflow(): Boolean = queuedOverflow.getAndSet(false)
+
+    /** 送帧队列里的一个帧（数据复制出来了，可以离开原缓冲）。 */
+    private class QueuedFrame(private var buffer: ByteArray, val length: Int) {
+        val data: ByteArray get() = buffer
+        var streamPtsUs: Long = -1
+        var afterGap: Boolean = false
+
+        /** 还给缓冲池，免得每帧分配。 */
+        fun release() {
+            recycle(buffer)
+        }
+
+        companion object {
+            /** 复用 2MB 以内的缓冲（1080p 一帧通常远小于这个）。 */
+            private const val MAX_POOLED = 2 * 1024 * 1024
+            private val pool = java.util.concurrent.ConcurrentLinkedQueue<ByteArray>()
+
+            fun obtain(length: Int): QueuedFrame {
+                var buffer = pool.poll()
+                while (buffer != null && buffer.size < length) buffer = pool.poll()
+                return QueuedFrame(buffer ?: ByteArray(length), length)
+            }
+
+            private fun recycle(buffer: ByteArray) {
+                if (buffer.size <= MAX_POOLED) pool.offer(buffer)
+            }
+        }
+    }
+
     /** 换一路新码流（例如重新协商之后）：释放解码器，忘掉记下的参数集，等下一个关键帧。 */
     fun reset() {
+        synchronized(queueLock) {
+            while (true) {
+                val old = queuedFrames.pollFirst() ?: break
+                old.release()
+            }
+        }
+        queuedOverflow.set(false)
+        queueOverflowHinted.set(false)
         lock.withLock {
             if (closed) return
             teardownLocked(null)
@@ -466,15 +605,16 @@ class VideoDecoder @JvmOverloads constructor(
             viewSurface = null
         }
         handler.removeCallbacksAndMessages(null)
+        synchronized(queueLock) {
+            while (true) {
+                val old = queuedFrames.pollFirst() ?: break
+                old.release()
+            }
+        }
         // 刷新回调登记在解码线程的 Choreographer 上，也在那个线程上撤掉（退出前会执行已经到时的消息）。
         handler.post { choreographer?.removeFrameCallback(vsyncCallback) }
-        // quitSafely 是 API 18 才有；安卓 4.1 上用 quit()。
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN_MR2) {
-            thread.quitSafely()
-        } else {
-            @Suppress("DEPRECATION")
-            thread.quit()
-        }
+        // quitSafely 是 API 18 才有；低版本在 PlatformCompat 里退化成 quit()。
+        PlatformCompat.quitThread(thread)
         DiagLog.i(TAG, "视频解码器已关闭")
     }
 
@@ -855,8 +995,15 @@ class VideoDecoder @JvmOverloads constructor(
         val decodeOrder = sps.reorderFree || !sawBSlice
         val inputSize = maxOf(maxInputSize, sps.codedWidth * sps.codedHeight, MIN_INPUT_SIZE)
         val candidates: List<DecoderCatalog.Candidate?> =
-            DecoderCatalog.candidates(sps.width, sps.height).ifEmpty { listOf(null) }
-        for (candidate in candidates) {
+            DecoderCatalog.candidates(sps.width, sps.height, options.decodeMode).ifEmpty { listOf(null) }
+        // 选了软件解码、而软件解码器一个都配不起来时，退回硬件优先：出画面比死守设置重要。
+        val fallback: List<DecoderCatalog.Candidate?> =
+            if (options.decodeMode == DecoderCatalog.Mode.AUTO) {
+                emptyList()
+            } else {
+                DecoderCatalog.candidates(sps.width, sps.height, DecoderCatalog.Mode.AUTO).ifEmpty { listOf(null) }
+            }
+        for (candidate in candidates + fallback) {
             val vendorKeys = if (options.vendorLowLatency && candidate != null) {
                 VendorLowLatency.keys(candidate.name, decodeOrder)
             } else {

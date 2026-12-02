@@ -420,6 +420,9 @@ class MainActivity : Activity() {
             if (bar > 0) io.github.gcbond.openhc.connection.DisplayArea.measuredNavigationBarHeight = bar
         }
         wireless.onAppForeground()
+        // 正在等 USB 授权时被别的应用抢走前台，回来要补一次：授权其实给了就直接继续，没给就重新弹框。
+        // 必须排在 startIfPlugged 之前——它只在「没在连接」时才动手，等授权时是有连接的。
+        controller.onUiForeground()
         // 回到前台时手机插着、没在连接、也没在这次插入上点过停止：当作刚插上（插线优先）。
         // 还没同意过 VPN 授权时不自动弹授权框（拒绝后每次回到前台都会弹），等用户点首页的按钮。
         // 不需要 VPN 授权也能连（没有授权就走用户态协议栈），所以插着就自动开始。

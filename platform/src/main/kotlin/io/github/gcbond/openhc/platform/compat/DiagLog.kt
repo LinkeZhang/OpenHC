@@ -18,24 +18,50 @@ object DiagLog {
     @Volatile
     var sink: ((tag: String, message: String) -> Unit)? = null
 
+    /**
+     * 「记录连接日志」开关：关掉后 logcat 也不打（落盘那边应用层自己也会挡一道）。
+     * 由应用层在启动时和切换设置时设置。
+     */
+    @Volatile
+    var enabled: Boolean = true
+
+    /**
+     * logcat 每行前面带的版本号，形如 `v0.3.3-android4(308) `。应用启动时设好。
+     *
+     * 为什么要带：车机上同一个应用换过好几个包，出问题时第一件事就是确认跑的是哪个版本。
+     * 落盘那边（应用层的 `DiagnosticLog`）自己也会加同一个前缀，所以这里只加在 logcat 上，不重复加。
+     */
+    @Volatile
+    var versionPrefix: String = ""
+        private set
+
+    /** 设置版本前缀，应用启动时调一次。 */
+    fun setVersion(name: String, code: Int) {
+        versionPrefix = "v$name($code) "
+    }
+
     fun i(tag: String, message: String) {
-        Log.i(tag, message)
+        if (!enabled) return
+        Log.i(tag, versionPrefix + message)
         sink?.invoke(tag, message)
     }
 
     fun w(tag: String, message: String, t: Throwable? = null) {
-        Log.w(tag, message, t)
+        if (!enabled) return
+        Log.w(tag, versionPrefix + message, t)
         sink?.invoke(tag, message + describe(t))
     }
 
     fun e(tag: String, message: String, t: Throwable? = null) {
-        Log.e(tag, message, t)
+        if (!enabled) return
+        Log.e(tag, versionPrefix + message, t)
         sink?.invoke(tag, message + describe(t))
     }
 
     /** 调试细节：只在 logcat 里，不落盘（量大，写文件会挤掉真正要看的现场）。 */
     fun d(tag: String, message: String) {
-        Log.d(tag, message)
+        if (!enabled) return
+        Log.d(tag, versionPrefix + message)
     }
 
     /** 异常附在消息后面：日志文件里只有一行，看不出堆栈，至少带上类名和 message。 */

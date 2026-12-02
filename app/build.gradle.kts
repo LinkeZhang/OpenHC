@@ -54,7 +54,19 @@ android {
         // 0.3.3：数据口备用设置号从描述符里数出来（安卓 4.x 上 getAlternateSetting 不可用，
         // 以前写死成 0，把数据口切到没有端点的设置，bulkTransfer 一直立刻返回 -1）；
         // 用户态协议栈的断链判定补上启动宽限和持续时长，判死前先试一次把接口抢回来。
-        versionCode = 304
+        // 0.3.3（306）：USB 写挪到独立线程（bulkTransfer 同步、原来占着协议线程，OUT 端点一忙就把
+        // 读帧和保活全堵住 → 画面卡、保活判死自己断）；读缓冲改成复用（以前每帧新建 64KB）；
+        // 断开时记下原因（RST / 重传耗尽 / 挥手 / TIME_WAIT）。
+        // 0.3.3（305）：设置里加「记录连接日志」开关（默认开）。关掉后文件不写、logcat 也不打，
+        // 协议线程上每秒几十上百条日志的开销全免；顺手把逐帧日志改成只打前 20 帧、
+        // 诊断日志复用同一个输出流（以前每行 open/close 一次文件）。
+        // 0.3.3（313）：HandlerThread.quitSafely 是 API 18 才有的方法，安卓 4.2.2 车机上直接调会
+        // NoSuchMethodError 闪退；统一收进 PlatformCompat.quitThread（低版本退化成 quit()），
+        // 补上 CarHotspot、WifiDirectGroup 两处漏掉的版本判断。
+        // 0.3.3（315）：首页「快速连接」默认改成关闭（不少车机拨不通，留着容易被误点）。
+        // 314：设置里加「有线连接方式」三档——自动（默认，有 VPN 授权走 TUN，没有降级到用户态协议栈）/
+        // 总是 TUN / 总是用户态协议栈。车机上常开代理（Clash 之类）时选「用户态协议栈」，两者不抢 VPN。
+        versionCode = 315
         versionName = "0.3.3-android4"
         // 方法数超过 64K，安卓 4.x 要用 MultiDex 分包（5.0 起系统自带）。
         multiDexEnabled = true

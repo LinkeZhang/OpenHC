@@ -120,7 +120,8 @@
     <string name="settings_fps">画面流畅度（帧率）</string>
     <string name="settings_fps_auto">自动：按屏幕刷新率（%1$d fps）</string>
     <string name="settings_fps_fixed">%1$d 帧</string>
-    <string name="settings_fps_hint">帧率高于屏幕刷新率时，画面会隔几秒跳一下。</string>
+    <string name="settings_fps_hint">帧率高于屏幕刷新率时，画面会隔几秒跳一下。车机解码器跟不上时，画面会越来越不跟手，降到 30 帧通常就顺了。</string>
+    <string name="settings_fps_software_hint">软件解码已开：声明帧率最高 30 帧。</string>
     <string name="settings_bt">车机蓝牙地址</string>
     <string name="settings_bt_current_property">当前使用：%1$s（读自车机系统）</string>
     <string name="settings_bt_current_manual">当前使用：%1$s（手动填写）</string>

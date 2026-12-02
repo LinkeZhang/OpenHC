@@ -33,6 +33,14 @@ class WiredSessionConfig(
     val vpnSessionName: String = DEFAULT_VPN_SESSION_NAME,
     val vpnConfigureIntent: PendingIntent? = null,
     carMac: ByteArray? = null,
+    /**
+     * 接管上一次插入时已经发出去的控制端口；0 表示不接管（正常从头开始）。
+     *
+     * 为什么需要：车机上插线后，喵驾这类同样盯着 USB 的应用会抢到前台，本应用退到后台被系统清掉。
+     * 这时手机已经切成 USB 网卡了，carInfo 里的端口是**上一个进程**选的——新进程如果换端口监听，
+     * 手机根本连不上，只能干等到手机自己放弃。见 [WiredSession] 的接管分支。
+     */
+    val resumePort: Int = 0,
 ) {
     /** 副本，调用方之后改原数组不影响会话。 */
     val carInfo: ByteArray = carInfo.copyOf()
@@ -97,8 +105,15 @@ class WiredTimeouts(
     val phoneSwitchHintMs: Long = 8_000,
     /** carInfo 发出后等手机切成 USB 网卡的上限。 */
     val phoneSwitchMs: Long = 90_000,
-    /** 等用户点 USB 网卡的授权框。 */
-    val usbNetworkPermissionMs: Long = 30_000,
+    /**
+     * 等用户点 USB 网卡的授权框。
+     *
+     * 原来只有 30 秒，实测不够：车机上插线常被别的应用抢到前台，用户要先找到并关掉它、再切回 OpenHC，
+     * 很容易超过 30 秒，于是判超时、还因为已经发过 carInfo 而被迫拔线重插。放宽到 120 秒。
+     * 手机切过来后约 19 秒没人连就会退回普通状态，但那是「连上以后没人来」的判据，
+     * 与这里等授权不冲突：真超时了还有 [WiredSession] 的原地重试兜底。
+     */
+    val usbNetworkPermissionMs: Long = 120_000,
     /**
      * 没有授权时先等这么久，看系统会不会自动授权，再弹授权框。只有应用在清单里给手机声明了 USB 设备过滤器、
      * 用户勾过「默认使用」，系统才会自动授权，而且比设备接入广播晚几十到一百多毫秒（实测），

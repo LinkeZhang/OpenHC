@@ -46,6 +46,8 @@
     <string name="settings_clarity_highest_short">最高</string>
     <string name="settings_bt_value_missing">未取到</string>
     <string name="settings_group_diagnostic">诊断</string>
+    <string name="settings_log_enabled">记录连接日志</string>
+    <string name="settings_log_enabled_hint">关掉后一行都不记（连系统日志也不打），投屏时最省性能；连不上、没声音时再打开，重现一次就能拿到现场</string>
     <string name="settings_log_open">查看连接日志</string>
     <string name="settings_log_summary">连不上、没声音、中途断开时，把这份日志发出来就能定位</string>
     <string name="settings_log_export">导出日志</string>
@@ -58,7 +60,7 @@
     <string name="settings_log_volume_sdcard">外置 SD 卡</string>
     <string name="settings_log_volume_usb">U 盘</string>
     <string name="settings_log_clear">清空日志</string>
-    <string name="settings_log_clear_summary">日志一直自动记，超过 512 KB 会自动裁掉前面一半。想现在清掉、从头记一次时点这个</string>
+    <string name="settings_log_clear_summary">日志开着时自动记，超过 512 KB 会自动裁掉前面一半。想现在清掉、从头记一次时点这个</string>
     <string name="settings_log_cleared">日志已清空（清掉 %1$d KB），之后会重新开始记</string>
     <string name="settings_log_clear_empty">日志本来就是空的</string>
     <string name="settings_log_path">日志位置：%1$s</string>

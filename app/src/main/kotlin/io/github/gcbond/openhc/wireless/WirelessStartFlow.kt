@@ -8,7 +8,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
-import android.util.Log
+import io.github.gcbond.openhc.settings.AppLog
 import io.github.gcbond.openhc.settings.AppSettings
 import io.github.gcbond.openhc.settings.WirelessPreferences
 
@@ -36,7 +36,7 @@ internal class WirelessStartFlow(
     fun reconnect(address: String, why: String = "设置页指定") {
         val sdk = Build.VERSION.SDK_INT
         if (WirelessPermissions.needsWriteSettings(sdk) && !canWriteSettings()) {
-            Log.i(TAG, "安卓 8.0 以下开热点要「修改系统设置」：拉起系统设置页")
+            AppLog.i(TAG, "安卓 8.0 以下开热点要「修改系统设置」：拉起系统设置页")
             controller().reportBlocked(WirelessNotice.WriteSettingsRequired)
             openWriteSettings()
             return
@@ -47,7 +47,7 @@ internal class WirelessStartFlow(
             return
         }
         pendingReconnect = address to why
-        Log.i(TAG, "申请权限（拨号前）：${missing.joinToString()}")
+        AppLog.i(TAG, "申请权限（拨号前）：${missing.joinToString()}")
         try {
             io.github.gcbond.openhc.compat.Compat.requestPermissions(activity, missing.toTypedArray(), REQUEST_CODE)
         } catch (e: ActivityNotFoundException) {
@@ -67,7 +67,7 @@ internal class WirelessStartFlow(
         }
         // 安卓 6～7 用旧接口开热点要「修改系统设置」：它不在运行时弹窗里，只能拉起系统设置页让用户打开。
         if (WirelessPermissions.needsWriteSettings(sdk) && !canWriteSettings()) {
-            Log.i(TAG, "安卓 8.0 以下开热点要「修改系统设置」：拉起系统设置页")
+            AppLog.i(TAG, "安卓 8.0 以下开热点要「修改系统设置」：拉起系统设置页")
             controller().reportBlocked(WirelessNotice.WriteSettingsRequired)
             openWriteSettings()
             return
@@ -89,7 +89,7 @@ internal class WirelessStartFlow(
         } else {
             WirelessPermissions.toRequest(sdk, askNotifications, askAdvertise)
         }
-        Log.i(TAG, "申请权限：${request.joinToString()}")
+        AppLog.i(TAG, "申请权限：${request.joinToString()}")
         try {
             // requestPermissions 是 API 23 才有；Compat 在低版本上什么都不做（那时权限装即授予）。
             io.github.gcbond.openhc.compat.Compat.requestPermissions(activity, request.toTypedArray(), REQUEST_CODE)
@@ -113,7 +113,7 @@ internal class WirelessStartFlow(
                 controller().start()
             }
         } else {
-            Log.i(TAG, "权限没有给全：$denied")
+            AppLog.i(TAG, "权限没有给全：$denied")
             controller().reportBlocked(denied)
         }
     }
@@ -133,10 +133,10 @@ internal class WirelessStartFlow(
         try {
             activity.startActivity(intent)
         } catch (e: ActivityNotFoundException) {
-            Log.w(TAG, "系统没有「修改系统设置」页，退到应用设置页")
+            AppLog.w(TAG, "系统没有「修改系统设置」页，退到应用设置页")
             openAppSettings()
         } catch (e: SecurityException) {
-            Log.w(TAG, "打不开「修改系统设置」页：${e.message}")
+            AppLog.w(TAG, "打不开「修改系统设置」页：${e.message}")
             openAppSettings()
         }
     }
@@ -162,9 +162,9 @@ internal class WirelessStartFlow(
         try {
             activity.startActivity(intent)
         } catch (e: ActivityNotFoundException) {
-            Log.w(TAG, "系统没有$what")
+            AppLog.w(TAG, "系统没有$what")
         } catch (e: SecurityException) {
-            Log.w(TAG, "打不开$what：${e.message}")
+            AppLog.w(TAG, "打不开$what：${e.message}")
         }
     }
 

@@ -15,6 +15,8 @@ import io.github.gcbond.openhc.connection.ConnectionUiState
 import io.github.gcbond.openhc.connection.Notice
 import io.github.gcbond.openhc.connection.Phase
 import io.github.gcbond.openhc.connection.Step
+import io.github.gcbond.openhc.settings.WiredNetworkMode
+import io.github.gcbond.openhc.settings.WiredNetworkPreferences
 import io.github.gcbond.openhc.settings.WirelessPreferences
 import io.github.gcbond.openhc.wireless.AutoHold
 import io.github.gcbond.openhc.wireless.PhoneLabel
@@ -636,7 +638,10 @@ internal class HomeView(context: Context) : ScrollView(context) {
         quickConnect: Boolean,
     ): List<View> {
         if (wired.notice == Notice.VpnConsentRequired) {
-            return listOf(pillButton(context, context.getString(R.string.action_grant_vpn), wide = true, onClick = actions.onGrantVpn))
+            // 「总是 TUN」档下授权是必须的，按钮上就不再写「可选」。
+            val tunOnly = WiredNetworkPreferences(context).mode == WiredNetworkMode.TUN
+            val label = context.getString(if (tunOnly) R.string.action_grant_vpn_required else R.string.action_grant_vpn)
+            return listOf(pillButton(context, label, wide = true, onClick = actions.onGrantVpn))
         }
         if (wired.notice is Notice.TrustStoreCorrupt) {
             return listOf(pillButton(context, context.getString(R.string.action_reset_trust), wide = true, onClick = actions.onResetTrustStore))

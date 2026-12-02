@@ -54,8 +54,46 @@ class AppSettings(context: Context) {
         get() = prefs.getBoolean(KEY_NOTIFICATION_ASKED, false)
         set(value) = prefs.edit { putBoolean(KEY_NOTIFICATION_ASKED, value) }
 
+    /**
+     * 「记录连接日志」：开（默认）时把连接过程写进诊断日志文件；关掉后一行都不记，
+     * 连 logcat 也不打，投屏时省掉全部日志开销（见 [DiagnosticLog]）。改动立即生效。
+     */
+    var diagnosticLogEnabled: Boolean
+        get() = prefs.getBoolean(KEY_DIAGNOSTIC_LOG, true)
+        set(value) = prefs.edit { putBoolean(KEY_DIAGNOSTIC_LOG, value) }
+
+    /**
+     * 上次进程有没有正常走到收尾。
+     *
+     * 为什么要记：车机上进程被系统或别的应用杀掉时（典型场景：插线后喵驾抢到前台，OpenHC 退到后台被清掉），
+     * 应用里什么都来不及记——没有崩溃堆栈、没有会话结束，日志上看起来就像「连接凭空消失」，
+     * 只剩一个反复回到「第 1 次连接」的编号能猜到进程重启过。有了这个标记，下次启动就能直接写出
+     * 「上次是被强杀的」，不用再靠编号去猜。
+     *
+     * 启动时置 true；只有 [android.app.Application.onTerminate]（真机上从不调用）才会清掉。
+     * 所以看到 true 就是被杀。
+     */
+    var processRunning: Boolean
+        get() = prefs.getBoolean(KEY_PROCESS_RUNNING, false)
+        set(value) = prefs.edit { putBoolean(KEY_PROCESS_RUNNING, value) }
+
+    /**
+     * 已经发给手机、但还没收尾的控制端口；0 表示没有待接管的会话。
+     *
+     * 车机上插线后喵驾会抢到前台，本应用退到后台被系统清掉，而这时手机已经切成 USB 网卡、正拿着
+     * carInfo 里的端口来连车机。新进程如果换端口，手机连不上就只能干等。
+     * 发 carInfo 之前记下端口，正常收尾（收到手机连接、或用户停止、或连接彻底结束）时清零。
+     */
+    var pendingControlPort: Int
+        get() = prefs.getInt(KEY_PENDING_PORT, 0)
+        set(value) = prefs.edit {
+            if (value <= 0) remove(KEY_PENDING_PORT) else putInt(KEY_PENDING_PORT, value)
+        }
+
     private companion object {
         const val FILE = "openhc-settings"
+        const val KEY_PROCESS_RUNNING = "process_running"
+        const val KEY_PENDING_PORT = "pending_control_port"
         const val KEY_FPS = "fps"
         const val KEY_UI_SCALE = "ui_scale_percent"
         const val KEY_MANUAL_BT = "manual_bluetooth_address"
@@ -63,5 +101,6 @@ class AppSettings(context: Context) {
         const val KEY_NOTIFICATION_ASKED = "notification_permission_asked"
         const val KEY_FULL_SCREEN = "full_screen"
         const val KEY_DARK_THEME = "dark_theme"
+        const val KEY_DIAGNOSTIC_LOG = "diagnostic_log_enabled"
     }
 }

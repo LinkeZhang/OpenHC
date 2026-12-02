@@ -38,6 +38,10 @@ class SilentConnectPolicyTest {
         assertEquals(BootRoute.SILENT_WIRED, route(waitForCable = false, hotspotSupported = false, vpnGranted = false))
         assertEquals(BootRoute.SILENT_WIRED, SilentConnectPolicy.wiredRoute(vpnGranted = true))
         assertEquals(BootRoute.SILENT_WIRED, SilentConnectPolicy.wiredRoute(vpnGranted = false))
+        // 「总是 TUN」但没有授权：后台等插线必然连不上，要打开界面让用户去授权。
+        assertEquals(BootRoute.UI_FOR_PERMISSIONS, SilentConnectPolicy.wiredRoute(vpnGranted = false, tunOnly = true))
+        // 「总是 TUN」且已授权：照常后台等。
+        assertEquals(BootRoute.SILENT_WIRED, SilentConnectPolicy.wiredRoute(vpnGranted = true, tunOnly = true))
     }
 
     @Test
