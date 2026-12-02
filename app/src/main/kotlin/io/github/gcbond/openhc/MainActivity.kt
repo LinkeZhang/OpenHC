@@ -31,6 +31,8 @@ import io.github.gcbond.openhc.settings.MediaKeyPreferences
 import io.github.gcbond.openhc.settings.PendingSetting
 import io.github.gcbond.openhc.settings.ReconnectReminder
 import io.github.gcbond.openhc.settings.WirelessPreferences
+import io.github.gcbond.openhc.settings.WiredNetworkMode
+import io.github.gcbond.openhc.settings.WiredNetworkPreferences
 import io.github.gcbond.openhc.startup.BootStart
 import io.github.gcbond.openhc.startup.BootStartPolicy
 import io.github.gcbond.openhc.ui.HomeActions
@@ -558,9 +560,23 @@ class MainActivity : Activity() {
     private fun continueStart() {
         val kind = pendingStart ?: return
         pendingStart = null
-        // 开始连接不问 VPN 授权。有线连接在没有授权时自己改走用户态协议栈（不建 TUN、不需要任何特权），
-        // 功能一样，所以没有任何理由为了这件事打断用户。授权过的车机照旧走 TUN（内核转发更快），
-        // 那是之前授权留下的，不需要在这里再问一遍。
+        // 开始连接一般不问 VPN 授权：有线在没有授权时会自己改走用户态协议栈（不建 TUN、不需要任何特权），
+        // 功能一样，没必要为了这件事打断用户。
+        // 例外是设置里选了「总是 TUN」：那一档没有授权就完全连不上（用户明确要 TUN，不能偷偷降级），
+        // 这时直接拉起系统授权页，否则「授权 VPN（必须）」按钮点了等于什么都没发生。
+        if (WiredNetworkPreferences(this).mode == WiredNetworkMode.TUN) {
+            when (VpnConsent.request(this, REQ_VPN)) {
+                VpnConsent.Status.Granted -> dispatch(kind)
+                is VpnConsent.Status.NeedsUserConsent -> {
+                    // 等 onActivityResult 回来再 dispatch；期间用户再点开始不算数，先记着。
+                    pendingStart = kind
+                }
+                is VpnConsent.Status.Unavailable -> {
+                    controller.reportBlocked(Notice.VpnUnavailable(getString(R.string.vpn_dialog_missing)))
+                }
+            }
+            return
+        }
         dispatch(kind)
     }
 
@@ -574,13 +590,17 @@ class MainActivity : Activity() {
             return
         }
         if (requestCode != REQ_VPN) return
-        // 首页「授权」按钮（只在 TUN 建不起来、首页提示要授权时出现）回来的结果。
-        // 同意了下一次有线连接走 TUN（内核转发更快），不同意就继续走用户态协议栈。
+        // 「授权 VPN（必须）」按钮拉起的系统授权页回来了：同意就直接开始这次连接（pendingStart 是点按钮时记下的）。
+        // 不同意就留在首页，提示还是「需要授权」——那一档没有授权确实连不上。
+        val kind = pendingStart
+        pendingStart = null
         if (resultCode == RESULT_OK && VpnConsent.isGranted(this)) {
             DiagLog.i(TAG, "用户同意 VPN 授权：有线连接走 TUN")
+            if (kind != null) dispatch(kind)
             renderCurrent()
         } else {
-            DiagLog.i(TAG, "用户没有同意 VPN 授权：有线连接继续走用户态协议栈")
+            DiagLog.i(TAG, "用户没有同意 VPN 授权")
+            controller.reportBlocked(Notice.VpnConsentRequired)
         }
     }
 

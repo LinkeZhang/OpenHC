@@ -18,6 +18,8 @@ import io.github.gcbond.openhc.core.hisight.AccessUnit
 import io.github.gcbond.openhc.core.hisight.AccessUnitSink
 import io.github.gcbond.openhc.core.hisight.HiSightInput
 import io.github.gcbond.openhc.core.nearby.NearbySession
+import io.github.gcbond.openhc.core.auth.AuthFailure
+import io.github.gcbond.openhc.core.session.EndReason
 import io.github.gcbond.openhc.core.session.ReceiverConfig
 import io.github.gcbond.openhc.core.session.ReceiverSession
 import io.github.gcbond.openhc.core.session.SessionEvent
@@ -45,6 +47,7 @@ import io.github.gcbond.openhc.settings.ClarityPreferences
 import io.github.gcbond.openhc.settings.MediaKeyPreferences
 import io.github.gcbond.openhc.settings.VideoPreferences
 import io.github.gcbond.openhc.settings.WiredNetworkPreferences
+import io.github.gcbond.openhc.settings.WiredRoute
 import io.github.gcbond.openhc.settings.WiredRoutePolicy
 import io.github.gcbond.openhc.trust.FileTrustStore
 import io.github.gcbond.openhc.trust.TrustStoreCorruptException
@@ -415,7 +418,11 @@ class ConnectionController(context: Context) {
         // 用户态协议栈模式下 runner 不能启：它会把 session 启动掉（一个 session 只能 start 一次），
         // 而且它监听的端口在内核里，手机经 USB 网卡发来的连接到不了那儿。
         // 那条路要等手机切成 USB 网卡、WiredSession 把链路交上来才建 UsbSocketRunner。
-        current.userStackMode = !vpnGranted
+        // 必须用 startWired 里同一个判定结果（设置说了算），不能只看 VPN 授权：
+        // 设置选「用户态协议栈」但授权还在时，!vpnGranted 是 false，会先启内核 runner，
+        // 接着 startWired 又建 UsbSocketRunner 调 session.start，撞「start 只能调用一次」直接死。
+        current.route = wiredRoute
+        current.userStackMode = wiredRoute.userStack
         apply(ConnectionSignal.AttemptStarted(current.id))
         if (current.userStackMode) {
             // 用户态协议栈模式下没有内核监听，等不来 ControlListening 事件，必须自己先把有线流程推起来：
@@ -475,13 +482,16 @@ class ConnectionController(context: Context) {
         var usbRunner: UsbSocketRunner? = null
 
         /**
-         * 这次连接的有线部分走用户态协议栈（没有 VPN 授权）。
+         * 这次连接的有线部分走用户态协议栈。
          *
          * 这时 [runner] 全程不启动：一个 [session] 只能被 start 一次，两个执行器都启会撞车；
          * 而且 [runner] 用的是内核 socket，手机在 USB 网卡上的流量根本到不了它，启了也没用。
          * 协议线程、收发、定时全由 [usbRunner] 一个人管。
          */
         var userStackMode: Boolean = false
+
+        /** 这次连接定的有线路由（设置 + VPN 授权一起决定）；[userStackMode] 与它同源。 */
+        var route: WiredRoute = WiredRoute(userStack = false, reason = "")
 
         val runner: SocketRunner = SocketRunner(
             session,
@@ -628,8 +638,9 @@ class ConnectionController(context: Context) {
             teardown(current)
             return
         }
-        // 走哪条路由设置决定（自动 / 总是 TUN / 总是用户态协议栈）。自动模式下没有 VPN 授权就降级到用户态协议栈。
-        val route = WiredRoutePolicy.decide(WiredNetworkPreferences(app).mode, VpnConsent.isGranted(app))
+        // 走哪条路由在 beginAttempt 里就定了（设置 + 当时的 VPN 授权一起决定），这里复用同一个结果：
+        // 重新算一次会在中途授权状态变化时和 userStackMode 分叉，出现「两个执行器都启」的撞车。
+        val route = current.route
         val wiredConfig = WiredSessionConfig(
             carInfo = carInfo,
             carAddress = CAR_ADDRESS,
@@ -810,12 +821,18 @@ class ConnectionController(context: Context) {
             inputTarget = null
         }
         val cause = current.causes.result()
-        val keepConnecting = connectionWanted && current.replugRequired && cause !is EndCause.UserStop
+        // 手机要求免码回连、车机上却没有它的信任记录：拔线重插、重试多少次都过不去（手机不会改发 has_pin=true）。
+        // 这种情况不能进「拔线重插」那个阶段——那提示会把人引去拔插线，而真正要做的是在手机上删除这台车机重新配对。
+        val authNotTrusted = (cause as? EndCause.Session)?.reason.let {
+            it is EndReason.AuthFailed && it.failure === AuthFailure.NotTrusted
+        }
+        val keepConnecting = connectionWanted && current.replugRequired && cause !is EndCause.UserStop && !authNotTrusted
         // 等切换时已经拔下够久：不用再等拔线重插。
-        val replugPending = current.replugRequired && !current.replugSatisfied
+        val replugPending = current.replugRequired && !current.replugSatisfied && !authNotTrusted
         DiagLog.i(
             TAG,
             "第 ${current.id} 次连接已收尾：$cause；" + when {
+                authNotTrusted -> "手机要求免码回连但车机没有它的配对记录，要在手机上删除这台车机再重新配对"
                 !current.replugRequired -> "没有发过 carInfo"
                 replugPending -> "这次插入已经用过，要拔线等 5 秒再插"
                 else -> "手机已经拔下够久，可以直接再插"
