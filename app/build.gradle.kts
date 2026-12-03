@@ -70,8 +70,11 @@ android {
         // VpnConsent.request）；认证失败 NotTrusted 不再被「这次插入已经用过，要拔线重插」盖住。
         // 314：设置里加「有线连接方式」三档——自动（默认，有 VPN 授权走 TUN，没有降级到用户态协议栈）/
         // 总是 TUN / 总是用户态协议栈。车机上常开代理（Clash 之类）时选「用户态协议栈」，两者不抢 VPN。
-        versionCode = 319
-        versionName = "0.3.4-android4"
+        // 0.3.5（320）：微信语音期间控制连接和数据连接在送同一份声音，两个播放器各放一遍（糊、闷、像被压住），
+        // 数据连接在送时丢掉控制连接那一路（ControlAudioSupersede）；播放器放空恢复时补 flush，
+        // 修「同一句话重复播好几遍 / 抢拍」。
+        versionCode = 320
+        versionName = "0.3.5-android4"
         // 方法数超过 64K，安卓 4.x 要用 MultiDex 分包（5.0 起系统自带）。
         multiDexEnabled = true
     }
