@@ -159,7 +159,12 @@ internal object DiagnosticsExport {
                 wireless.wifiDirect -> "选了 WiFi 直连，但这台车机不支持，实际用热点"
                 else -> "车机开热点"
             },
-            "自动连接手机" to yesNo(wireless.connectOnBluetooth),
+            "自动连接手机" to when (wireless.autoConnectMode) {
+                io.github.gcbond.openhc.settings.AutoConnectMode.CLIENT -> "车机客户端模式"
+                io.github.gcbond.openhc.settings.AutoConnectMode.BEACON -> "BLE 广播"
+                io.github.gcbond.openhc.settings.AutoConnectMode.AUTO -> "自动"
+                io.github.gcbond.openhc.settings.AutoConnectMode.OFF -> "关闭"
+            },
             "用无线连成功过的手机" to "${wireless.knownPhones.size} 台",
             "插线时不再弹窗" to yesNo(UsbAutoConnect.isEnabled(app)),
             "开机自动打开" to yesNo(BootStart.isEnabled(app)),

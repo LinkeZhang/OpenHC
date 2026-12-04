@@ -23,6 +23,9 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import io.github.gcbond.openhc.OpenHcApp
 import io.github.gcbond.openhc.R
+import io.github.gcbond.openhc.platform.bluetooth.BleBeacon
+import io.github.gcbond.openhc.platform.bluetooth.BluetoothStatus
+import io.github.gcbond.openhc.settings.AutoConnectMode
 import io.github.gcbond.openhc.settings.WirelessPreferences
 
 /**
@@ -38,8 +41,14 @@ internal class WirelessSettingsState(context: Context) {
 
     var wiredOnly by mutableStateOf(prefs.wiredOnly)
         private set
-    var connectOnBluetooth by mutableStateOf(prefs.connectOnBluetooth)
+    var autoConnectMode by mutableStateOf(prefs.autoConnectMode)
         private set
+    /** 「自动」这张卡显示这次会走哪条路：车机能不能发 BLE 广播。 */
+    val bleSupported: Boolean = run {
+        val adapter = BluetoothStatus.adapter(context)
+        adapter != null && BleBeacon.support(adapter) is BleBeacon.Support.Available
+    }
+    val connectOnBluetooth: Boolean get() = autoConnectMode.enabled
     var quickConnect by mutableStateOf(prefs.quickConnect)
         private set
     var wifiDirect by mutableStateOf(prefs.wifiDirect)
@@ -82,10 +91,10 @@ internal class WirelessSettingsState(context: Context) {
         prefs.carHotspotFiveGhz = value
     }
 
-    fun changeConnectOnBluetooth(value: Boolean) {
-        connectOnBluetooth = value
-        prefs.connectOnBluetooth = value
-        controller?.onConnectOnBluetoothChanged()
+    fun changeAutoConnectMode(mode: AutoConnectMode) {
+        autoConnectMode = mode
+        prefs.autoConnectMode = mode
+        controller?.onAutoConnectChanged()
     }
 
     fun changeQuickConnect(value: Boolean) {
@@ -114,16 +123,44 @@ internal fun WiredOnlySetting(state: WirelessSettingsState) {
     )
 }
 
-/** 自动连接手机（默认开；存储的键沿用旧名「蓝牙连上自动连接」）。 */
+/**
+ * 自动连接手机：四张卡片选一个（自动 / 车机客户端模式 / BLE 广播 / 关闭），默认车机客户端模式（快速回连）。
+ * 选中的模式在应用启动、回到前台时按它自动连；「自动」按车机能不能发 BLE 广播分流。改完立即生效。
+ */
 @Composable
 internal fun ConnectOnBluetoothSetting(state: WirelessSettingsState) {
-    SwitchRow(
-        title = stringResource(R.string.settings_wireless_connect_on_bt),
+    val modes = AutoConnectMode.entries
+    CardChoiceRow(
+        title = stringResource(R.string.settings_auto_mode),
         summary = stringResource(R.string.settings_wireless_connect_on_bt_summary),
-        checked = state.connectOnBluetooth,
-        description = stringResource(R.string.settings_wireless_connect_on_bt_hint),
-        onCheckedChange = state::changeConnectOnBluetooth,
-    )
+        options = listOf(
+            CardOption(
+                stringResource(R.string.settings_auto_mode_auto),
+                stringResource(
+                    if (state.bleSupported) R.string.settings_auto_mode_auto_ble else R.string.settings_auto_mode_auto_client,
+                ),
+            ),
+            CardOption(stringResource(R.string.settings_auto_mode_client), stringResource(R.string.settings_auto_mode_client_text)),
+            CardOption(stringResource(R.string.settings_auto_mode_beacon), stringResource(R.string.settings_auto_mode_beacon_text)),
+            CardOption(stringResource(R.string.settings_auto_mode_off), stringResource(R.string.settings_auto_mode_off_text)),
+        ),
+        selected = modes.indexOf(state.autoConnectMode).coerceAtLeast(0),
+        description = stringResource(R.string.settings_auto_mode_hint),
+        detail = { index ->
+            when (modes[index]) {
+                AutoConnectMode.CLIENT -> {
+                    { DetailNote(stringResource(R.string.settings_auto_mode_client_note)) }
+                }
+                AutoConnectMode.BEACON -> {
+                    { DetailNote(stringResource(R.string.settings_auto_mode_beacon_note), warn = true) }
+                }
+                AutoConnectMode.AUTO -> {
+                    { DetailNote(stringResource(R.string.settings_auto_mode_auto_note)) }
+                }
+                AutoConnectMode.OFF -> null
+            }
+        },
+    ) { state.changeAutoConnectMode(modes[it]) }
 }
 
 /** 首页显示「快速回连」（默认关）：开着时首页在「开始连接」左边多一个一键回连按钮。 */

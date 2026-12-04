@@ -177,6 +177,14 @@ sealed class WirelessEvent : WirelessOutput {
         override fun toString() = "ReconnectAwaitingPhone(状态=$status)"
     }
 
+    /**
+     * 按记住的 RFCOMM 通道号连不上手机（手机端 App 重启过、通道号变了），这次会话已经改按 SDP 重连。
+     * 调用方应把这台手机记住的通道号清掉，下次重新记。
+     */
+    class RememberedChannelStale(val address: String, val channel: Int) : WirelessEvent() {
+        override fun toString() = "RememberedChannelStale(通道 $channel 已失效)"
+    }
+
     class Ended(val reason: WirelessEndReason) : WirelessEvent() {
         override fun toString() = "Ended($reason)"
     }

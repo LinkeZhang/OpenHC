@@ -154,7 +154,7 @@ class WirelessPlatformExecutorTest {
         assertEquals(listOf("start"), control.calls)
         assertTrue(h.endpoints.isEmpty(), "主动连不开监听")
 
-        control.events.onConnected()
+        control.events.onConnected(5)
         control.events.onData("hs".toByteArray())
         auth.events.onConnectFailed("合成：连不上")
         control.events.onNote("合成：说明")

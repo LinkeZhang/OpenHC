@@ -313,6 +313,8 @@ object WirelessReducer {
             // 热点在握手、认证途中或协商之前开好，不打断当前这一步。
             is WirelessEvent.WifiNetworkReady -> state
             is WirelessEvent.ConnectionInfoSent -> connecting(state, WirelessStep.WAITING_PHONE_JOIN)
+            // 记住的通道号失效、改按 SDP 重连：界面还停在「连手机」，不用变。
+            is WirelessEvent.RememberedChannelStale -> state
             is WirelessEvent.Ended -> stopping(state)
         }
     }

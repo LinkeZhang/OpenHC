@@ -81,6 +81,10 @@ internal class WirelessPlatformExecutor(
     private val results: WirelessResults,
     private val onEvent: (WirelessEvent) -> Unit,
     private val log: (String) -> Unit,
+    /**
+     * 车机主动连手机连上了，带着这次实际用的 RFCOMM 通道号（读不到为 0）。调用方记下来，下次直接按通道号连，
+     * 不用再查 SDP（手机的 0xFE35 上还登记着鸿蒙 Nearby 的记录，按 UUID 查可能挑错）。
+     */
 ) {
     private val lock = Any()
     private val listeners = HashMap<Int, RfcommEndpoint>()
@@ -218,8 +222,11 @@ internal class WirelessPlatformExecutor(
         val link = if (action.secure) "，加密链路" else ""
         log("$label：车机去连手机（${MacText.mask(action.address)}，$how$link）")
         val events = object : RfcommClient.Events {
-            override fun onConnected() = ifConnected(action.id) {
-                log("$label：连上手机了")
+            override fun onConnected(channel: Int) = ifConnected(action.id) {
+                // 只报「连上了」，不在这一步记通道号：连上不等于这个通道对——实测 rk3399 上
+                // 通道 26 能连上，但手机 1 秒后就关了（那个通道不是 OpenHC 的服务），
+                // 记下来会让下次一上来就拨错通道。通道号等认证通过后再记（见 onControlChannelWorked）。
+                log("$label：连上手机了（通道 $channel）")
                 results.onConnected(action.id)
             }
 

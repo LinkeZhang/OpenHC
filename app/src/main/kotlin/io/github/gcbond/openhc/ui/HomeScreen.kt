@@ -55,6 +55,7 @@ import io.github.gcbond.openhc.settings.WiredNetworkMode
 import io.github.gcbond.openhc.settings.WiredNetworkPreferences
 import io.github.gcbond.openhc.connection.Phase
 import io.github.gcbond.openhc.connection.Step
+import io.github.gcbond.openhc.settings.AutoConnectMode
 import io.github.gcbond.openhc.settings.WirelessPreferences
 import io.github.gcbond.openhc.wireless.PhoneLabel
 import io.github.gcbond.openhc.wireless.AutoHold
@@ -599,11 +600,16 @@ private fun HomeFooter(prefs: WirelessPreferences, modifier: Modifier = Modifier
     }
 }
 
-/** 当前模式一句话：「无线 + 有线」或「只用数据线」，后面接开着的自动连接选项。首页页脚和设置页底部共用。 */
+/** 当前模式一句话：「无线 + 有线」或「只用数据线」，后面接自动连接手机的模式。首页页脚和设置页底部共用。 */
 @Composable
 internal fun modeSummary(prefs: WirelessPreferences): String {
     if (prefs.wiredOnly) return stringResource(R.string.home_mode_wired_only)
     val parts = mutableListOf(stringResource(R.string.home_mode_both))
-    if (prefs.connectOnBluetooth) parts += stringResource(R.string.home_mode_connect_on_bt)
+    when (prefs.autoConnectMode) {
+        AutoConnectMode.CLIENT -> parts += stringResource(R.string.home_mode_auto_client)
+        AutoConnectMode.BEACON -> parts += stringResource(R.string.home_mode_auto_beacon)
+        AutoConnectMode.AUTO -> parts += stringResource(R.string.home_mode_auto_auto)
+        AutoConnectMode.OFF -> Unit
+    }
     return parts.joinToString(" · ")
 }

@@ -13,8 +13,11 @@ import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import io.github.gcbond.openhc.R
+import io.github.gcbond.openhc.platform.bluetooth.BleBeacon
+import io.github.gcbond.openhc.platform.bluetooth.BluetoothStatus
 import io.github.gcbond.openhc.platform.log.Log
 import io.github.gcbond.openhc.settings.AppSettings
+import io.github.gcbond.openhc.settings.AutoConnectMode
 import io.github.gcbond.openhc.settings.WirelessPreferences
 
 /**
@@ -59,8 +62,12 @@ internal class WirelessStartFlow(
         // 通知权限只问一次（和有线共用这个记号），拒绝了也照常连接。
         val askNotifications = sdk >= Build.VERSION_CODES.TIRAMISU && !settings.notificationPermissionAsked &&
             !granted(WirelessPermissions.POST_NOTIFICATIONS)
-        // 广播权限被拒过也照样再问（系统拒绝两次后自己就不再弹框）：没有它就不能自动回连。
-        val askAdvertise = wirelessPrefs.autoReconnect && WirelessPermissions.advertise(sdk).any { !granted(it) }
+        // 广播权限被拒过也照样再问（系统拒绝两次后自己就不再弹框）：只有「BLE 广播」（或「自动」且车机支持广播）才用得上。
+        val bleMode = AutoConnectMode.resolve(
+            wirelessPrefs.autoConnectMode,
+            BluetoothStatus.adapter(activity)?.let { BleBeacon.support(it) is BleBeacon.Support.Available } == true,
+        ) == AutoConnectMode.BEACON
+        val askAdvertise = bleMode && WirelessPermissions.advertise(sdk).any { !granted(it) }
         if (missing.isEmpty() && !askNotifications && !askAdvertise) {
             controller().start()
             return

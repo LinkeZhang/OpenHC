@@ -106,8 +106,10 @@ class WirelessReceiverSessionTest {
         }
         fun btClosed(channel: WirelessChannel) = record(session.onClosed(btId(channel), now))
         fun btError(channel: WirelessChannel) = record(session.onIoError(btId(channel), "测试错误", now))
-        fun startReconnect(name: String = "Phone") = record(session.startReconnect(WirelessSynthetic.PHONE_BLUETOOTH, name, now))
-        fun startWithDial(name: String = "Phone") = record(session.startWithDial(WirelessSynthetic.PHONE_BLUETOOTH, name, now))
+        fun startReconnect(name: String = "Phone", channel: Int? = null) =
+            record(session.startReconnect(WirelessSynthetic.PHONE_BLUETOOTH, name, now, channel))
+        fun startWithDial(name: String = "Phone", channel: Int? = null) =
+            record(session.startWithDial(WirelessSynthetic.PHONE_BLUETOOTH, name, now, channel))
 
         /** 扫码监听接受的那条控制连接（[startWithDial] 时监听和拨号同在一个通道上，[btId] 指向拨号那条）。 */
         fun acceptedControlId(): Int = rfcomm.getValue(WirelessChannel.BLUETOOTH_CONTROL).acceptId
@@ -116,7 +118,14 @@ class WirelessReceiverSessionTest {
             return record(session.onData(acceptedControlId(), bytes, 0, bytes.size, now))
         }
         fun btConnected(channel: WirelessChannel) = record(session.onConnected(rfcommConnects.getValue(channel).id, now))
-        fun btConnectError(channel: WirelessChannel) = record(session.onIoError(rfcommConnects.getValue(channel).id, "测试错误", now))
+        fun btConnectError(channel: WirelessChannel, message: String = "测试错误") =
+            record(session.onIoError(rfcommConnects.getValue(channel).id, message, now))
+
+        /** 当前控制连接连上了但握手超时（和真机上 5 秒没握上手一样，由 onTick 报出来）。 */
+        fun btHandshakeTimeout(): List<String> {
+            layers.bluetooth.onTickHandler = { listOf(BluetoothOutput.HandshakeTimedOut) }
+            return tick(now + 1)
+        }
 
         /** 主动回连到手机同意开认证子通道、车机连上它为止。 */
         fun reconnectToAuthChannel() {
@@ -873,10 +882,93 @@ class WirelessReceiverSessionTest {
         // 不加密链路连不上：先改用加密链路再连一次（手机只认加密链路时就是这样）。
         val retry = d.btConnectError(WirelessChannel.BLUETOOTH_CONTROL)
         assertTrue(retry.toString().contains("rfcomm-connect BLUETOOTH_CONTROL $controlUuid 按 SDP"), retry.toString())
-        // 加密链路也连不上才结束。
-        d.btConnectError(WirelessChannel.BLUETOOTH_CONTROL)
-        assertEquals("连不上手机：测试错误", assertIs<WirelessEndReason.ReconnectFailed>(d.ended()).detail)
+        // 加密链路也连不上：改按通道号逐个直连（从 30 往下）。
+        val byChannel = d.btConnectError(WirelessChannel.BLUETOOTH_CONTROL)
+        assertTrue(byChannel.toString().contains("rfcomm-connect BLUETOOTH_CONTROL $controlUuid 通道 30"), byChannel.toString())
+        // 每个通道都连不上，全部试完才结束，且原因里写清试过哪些通道号。
+        val channels = mutableListOf(30)
+        var guard = 0
+        while (d.outputs.last() is WirelessAction.ConnectRfcomm && guard++ < 40) {
+            val out = d.btConnectError(WirelessChannel.BLUETOOTH_CONTROL)
+            out.firstNotNullOfOrNull { line ->
+                val tail = line.substringAfter("通道 ", "")
+                tail.toIntOrNull()
+            }?.let { channels.add(it) }
+        }
+        // 1～30 每个通道号各试一次（从高往低）。
+        assertEquals((30 downTo 1).toList(), channels)
+        val reason = assertIs<WirelessEndReason.ReconnectFailed>(d.ended())
+        assertEquals("连不上手机：测试错误，按通道号 30、29、28、27、26、25、24、23、22、21、20、19、18、17、16、15、14、13、12、11、10、9、8、7、6、5、4、3、2、1 直连也不行", reason.detail)
         assertTrue(d.layers.calls.none { it.startsWith("bt.create") })
+    }
+
+    @Test
+    fun reconnectTriesNextChannelWhenPhoneClosesAfterConnect() {
+        // rk3399 + Mate 80 实测：通道 26 能连上，但手机 1 秒后主动关闭（那个通道不是 OpenHC 的服务）。
+        // 必须继续试下一个通道，不能一遇到「连上又被关」就整个放弃。
+        val d = Driver()
+        d.startReconnect()
+        d.btConnected(WirelessChannel.BLUETOOTH_CONTROL)
+        val afterClose = d.btClosed(WirelessChannel.BLUETOOTH_CONTROL)
+        // 关掉当前通道后要立刻发起下一个通道号的连接，而不是直接结束。
+        assertTrue(afterClose.any { it.contains("rfcomm-connect") && it.contains("通道 30") }, afterClose.toString())
+        assertTrue(afterClose.none { it.startsWith("Ended") }, afterClose.toString())
+    }
+
+    @Test
+    fun reconnectTriesChannelsWhenHandshakeNeverCompletes() {
+        // TNT go 那类车机：SDP 查到了服务，连上也握手不成（栈不建链/连错服务）。加密重试后仍不通，改按通道号试，
+        // 试到通道 6 时握手成功，会话继续（不结束）。
+        val d = Driver()
+        d.startReconnect()
+        d.btConnectError(WirelessChannel.BLUETOOTH_CONTROL) // 不加密 → 加密
+        d.btConnectError(WirelessChannel.BLUETOOTH_CONTROL) // 加密 → 通道 30
+        // 通道 30 连上了但握手超时：换 29。
+        d.btConnected(WirelessChannel.BLUETOOTH_CONTROL)
+        val next = d.btHandshakeTimeout()
+        assertTrue(next.toString().contains("通道 29"), next.toString())
+        // 一路试到通道 6 之前都不结束。
+        var ch = 29
+        while (ch > 6) {
+            d.btConnected(WirelessChannel.BLUETOOTH_CONTROL)
+            val out = d.btHandshakeTimeout()
+            assertTrue(d.outputs.none { it is WirelessEvent.Ended }, "试到通道 $ch 时不该结束")
+            ch--
+        }
+        // 通道 6 握手成功：会话继续，不结束。
+        d.btConnected(WirelessChannel.BLUETOOTH_CONTROL)
+        d.btData(WirelessChannel.BLUETOOTH_CONTROL, "hs")
+        assertTrue(d.outputs.none { it is WirelessEvent.Ended }, "握手成功不该结束")
+    }
+
+
+    @Test
+    fun reconnectFallsBackToSdpWhenRememberedChannelStale() {
+        val d = Driver()
+        // 有记住的通道号（6）：一开始就按通道号直连，不查 SDP。
+        assertEquals(listOf("rfcomm-connect BLUETOOTH_CONTROL $controlUuid 通道 6"), d.startReconnect("Phone", channel = 6))
+        // 按通道号连不上（手机端 App 重启过、通道号变了）：退回按 SDP 重连，并通知调用方忘掉这个号。
+        val retry = d.btConnectError(WirelessChannel.BLUETOOTH_CONTROL)
+        assertTrue(retry.toString().contains("rfcomm-connect BLUETOOTH_CONTROL $controlUuid 按 SDP"), retry.toString())
+        assertTrue(retry.toString().contains("event RememberedChannelStale"), retry.toString())
+        // 退回 SDP 后连上，会话照常往下走（不再结束）。
+        d.btConnected(WirelessChannel.BLUETOOTH_CONTROL)
+        assertTrue(d.outputs.none { it is WirelessEvent.Ended })
+    }
+
+    @Test
+    fun rememberedChannelFallbackOnlyOnce() {
+        val d = Driver()
+        d.startReconnect("Phone", channel = 6)
+        // 第一次连不上：退回 SDP。
+        d.btConnectError(WirelessChannel.BLUETOOTH_CONTROL)
+        // 退回 SDP 后再连不上：走加密链路重试（原来的逻辑），不是再退回 SDP 一次。
+        val retry = d.btConnectError(WirelessChannel.BLUETOOTH_CONTROL)
+        assertTrue(retry.toString().contains("rfcomm-connect BLUETOOTH_CONTROL $controlUuid 按 SDP"), retry.toString())
+        assertTrue(retry.none { it.contains("通道 6") }, retry.toString())
+        // 加密链路也不通：进逐通道（30 往下；记住的 6 已经试过，排在队列最前面，这里不会重复试）。
+        val byChannel = d.btConnectError(WirelessChannel.BLUETOOTH_CONTROL)
+        assertTrue(byChannel.toString().contains("通道 30"), byChannel.toString())
     }
 
     @Test

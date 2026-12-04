@@ -95,6 +95,40 @@ class WirelessReceiverSession internal constructor(
      */
     private var secureRetried = false
 
+    /**
+     * 这次主动回连一开始用的、记住的 RFCOMM 通道号（没记过为 null）。按通道号连不上说明手机端 App 重启过、
+     * 通道号变了：本次会话改按 SDP 再连一次（[retryChannelFallback]），并让调用方把这个号忘掉。
+     */
+    private var controlChannel: Int? = null
+
+    /** 按记住的通道号连不上之后，是否已经改按 SDP 重连过（只试一次）。 */
+    private var channelFallbackRetried = false
+
+    /**
+     * 按通道号直连并且**认证通过**时回调，参数是手机地址和这个通道号。
+     * 调用方把它记下来，下次回连直接连这个通道，省掉逐个试的时间。
+     *
+     * 必须等认证通过再记：连上只说明这个通道有人接，不代表就是 OpenHC 的服务。
+     * 实测 rk3399 + Mate 80：通道 26 能连上，但手机 1 秒就关了，记下来会让下次一上来就拨错。
+     */
+    var onControlChannelWorked: ((address: String, channel: Int) -> Unit)? = null
+
+    /**
+     * 主动回连：SDP 和加密链路都试过还连不上时，接下来要试的 RFCOMM 通道号队列。
+     *
+     * 有的车机蓝牙栈按 SDP 连是坏的（实测 Smartisan TNT go，安卓 9 深度定制）：SDP 查询成功、应答里带着通道号，
+     * 但栈拿到通道号之后不发 RFCOMM 建链，直接报 `read failed, socket might closed or timeout, read ret: -1`；
+     * 而它的系统又被裁掉了查通道号的接口。这类车机只能按通道号逐个试：连上后握手不成就算这个通道不对，换下一个。
+     * 通道号是手机端 App 启动时向系统申请的，同一台手机基本稳定，试出来一次就记住。
+     */
+    private val channelQueue = ArrayDeque<Int>()
+
+    /** 这次回连已经试过的通道号（按顺序，诊断用）。 */
+    private val triedChannels = ArrayList<Int>()
+
+    /** 本次主动回连是不是从记住的通道号起步的（是的话这条链路是加密的，后面按通道试也走加密）。 */
+    private var startFromChannel = false
+
     private val ids = IdSource()
     private val endpoints = HashMap<Int, Endpoint>()
 
@@ -196,20 +230,53 @@ class WirelessReceiverSession internal constructor(
     /**
      * 车机主动回连：连手机 [phoneAddress] 的蓝牙控制服务，不开监听、不出二维码。只能调用一次（和 [start] 二选一）。
      * [phoneName] 是请手机开认证子通道时的业务标签（手机的设备名；实车只验证过和手机蓝牙名一致的情况）。
+     * [rfcommChannel] 是上次连通的通道号（没记过为 null）：给了就直连，不查 SDP——手机的 0xFE35 上还登记着鸿蒙
+     * Nearby 的 NearbyServerSocket，按 UUID 查会查到两条，系统可能挑错。
      * 认证要输码（手机不认这台车了）就以 [WirelessEndReason.ReconnectFailed]（要重新配对）结束，因为这时没有二维码可显示。
      */
-    fun startReconnect(phoneAddress: String, phoneName: String, nowMillis: Long): List<WirelessOutput> {
+    fun startReconnect(
+        phoneAddress: String,
+        phoneName: String,
+        nowMillis: Long,
+        rfcommChannel: Int? = null,
+    ): List<WirelessOutput> {
         check(!started) { "start 只能调用一次" }
         require(phoneName.isNotBlank()) { "手机名不能为空" }
         val address = BluetoothAddress.format(BluetoothAddress.parse(phoneAddress))
         started = true
         reconnect = ReconnectTarget(address, phoneName.toByteArray(Charsets.UTF_8))
+        // 记住的通道号排在最前面，其余照旧从 30 往下；记过号说明这台车机按 SDP 连不可靠，直接按号连，省掉白试一轮 SDP。
+        fillChannelQueue(rfcommChannel)
+        val remembered = rfcommChannel?.takeIf { it in CHANNEL_TRY_TO..CHANNEL_TRY_FROM }
+        if (remembered != null) {
+            channelQueue.removeFirstOrNull()?.let { triedChannels.add(it) }
+        }
+        startFromChannel = remembered != null
+        controlChannel = remembered
         return session(nowMillis) { out ->
             val ep = newEndpoint(WirelessChannel.BLUETOOTH_CONTROL, listener = false)
             control = ep
             out.add(
-                WirelessAction.ConnectRfcomm(ep.id, WirelessChannel.BLUETOOTH_CONTROL, address, NearbySession.BLUETOOTH_SERVICE_UUID, null),
+                WirelessAction.ConnectRfcomm(
+                    ep.id, WirelessChannel.BLUETOOTH_CONTROL, address, NearbySession.BLUETOOTH_SERVICE_UUID, remembered,
+                    secure = remembered != null,
+                ),
             )
+        }
+    }
+
+    /**
+     * 填好「按 SDP 连不通时逐个试」的通道号顺序：记住的那个排最前，其余从高往低。
+     *
+     * RFCOMM 的通道分配是从高位往低位的（实测同一台手机上蓝牙控制服务在通道 6，HFP 之类系统服务在 2 这种低位），
+     * 所以从高往低试能更快碰到目标；试错一个通道的代价是连上后等 5 秒握手超时。
+     */
+    private fun fillChannelQueue(remembered: Int?) {
+        channelQueue.clear()
+        triedChannels.clear()
+        if (remembered != null && remembered in CHANNEL_TRY_TO..CHANNEL_TRY_FROM) channelQueue.addLast(remembered)
+        for (ch in CHANNEL_TRY_FROM downTo CHANNEL_TRY_TO) {
+            if (ch != remembered) channelQueue.addLast(ch)
         }
     }
 
@@ -219,12 +286,18 @@ class WirelessReceiverSession internal constructor(
      * 手机先连上来（扫码或手机自己回连）就关掉拨号，之后和 [start] 完全相同。拨不通只记一笔，接着等扫码。
      * 只能调用一次（和 [start]、[startReconnect] 三选一），参数要求同 [startReconnect]。
      */
-    fun startWithDial(phoneAddress: String, phoneName: String, nowMillis: Long): List<WirelessOutput> {
+    fun startWithDial(
+        phoneAddress: String,
+        phoneName: String,
+        nowMillis: Long,
+        rfcommChannel: Int? = null,
+    ): List<WirelessOutput> {
         check(!started) { "start 只能调用一次" }
         require(phoneName.isNotBlank()) { "手机名不能为空" }
         val address = BluetoothAddress.format(BluetoothAddress.parse(phoneAddress))
         started = true
         pendingDial = ReconnectTarget(address, phoneName.toByteArray(Charsets.UTF_8))
+        controlChannel = rfcommChannel
         return session(nowMillis) { out ->
             val listener = listenRfcomm(WirelessChannel.BLUETOOTH_CONTROL, NearbySession.BLUETOOTH_SERVICE_UUID, false, out)
             controlListener = listener
@@ -232,7 +305,9 @@ class WirelessReceiverSession internal constructor(
             val dial = newEndpoint(WirelessChannel.BLUETOOTH_CONTROL, listener = false)
             dialEndpoint = dial
             out.add(
-                WirelessAction.ConnectRfcomm(dial.id, WirelessChannel.BLUETOOTH_CONTROL, address, NearbySession.BLUETOOTH_SERVICE_UUID, null),
+                WirelessAction.ConnectRfcomm(
+                    dial.id, WirelessChannel.BLUETOOTH_CONTROL, address, NearbySession.BLUETOOTH_SERVICE_UUID, rfcommChannel,
+                ),
             )
         }
     }
@@ -365,6 +440,11 @@ class WirelessReceiverSession internal constructor(
                 close(ep, out)
                 when {
                     phoneOnWifi -> diag(SessionLayer.SESSION, "蓝牙控制通道被手机关闭（WiFi 已接上，会话继续）", out)
+                    // 连上了但没握手就被关：这个通道不对（手机端服务不在这个通道），接着试下一个。
+                    // 实测 rk3399 + Mate 80：通道 26 连上 1 秒后被手机主动关闭，必须继续往下扫，
+                    // 否则一遇到「连上又被关」的通道就整个放弃，永远试不到真正那个。
+                    reconnect != null && !authSucceeded && !awaitingPhone &&
+                        retryByChannel("手机关了蓝牙控制通道（通道 $controlChannel 连上后没握手）", out) -> Unit
                     reconnect != null && !authSucceeded -> finish(
                         WirelessEndReason.ReconnectFailed(if (awaitingPhone) "手机上没确认（关了连接）" else "手机关了蓝牙控制通道"),
                         nowMillis, out,
@@ -426,9 +506,13 @@ class WirelessReceiverSession internal constructor(
             }
             ep === control && reconnect != null && !authSucceeded -> {
                 val what = if (ep.state == State.OPENING) "连不上手机" else "蓝牙控制通道出错"
-                // 先试一次加密链路：只认加密链路的手机在不加密时就是在这里失败的。
-                if (!retrySecureControl(what, nowMillis, out)) {
-                    finish(WirelessEndReason.ReconnectFailed("$what：$message"), nowMillis, out)
+                // 顺序：记住的通道号失效就退回 SDP；再试一次加密链路；都成不了就按通道号逐个直连。
+                // 连都连不上（车机蓝牙栈按 SDP 查到了服务却不建链，报 read ret: -1）时也只能靠逐个通道试。
+                when {
+                    retryChannelFallback(what, nowMillis, out) -> Unit
+                    retrySecureControl(what, nowMillis, out) -> Unit
+                    ep.state == State.OPENING && retryByChannel("$what：$message", out) -> Unit
+                    else -> finish(WirelessEndReason.ReconnectFailed("$what：$message" + triedChannelsNote()), nowMillis, out)
                 }
             }
             ep === network -> {
@@ -522,9 +606,15 @@ class WirelessReceiverSession internal constructor(
                     out.add(WirelessEvent.BluetoothHandshakeCompleted(o.encrypted))
                     if (reconnect != null) requestAuthChannel(nowMillis, out)
                 }
-                BluetoothOutput.HandshakeTimedOut -> if (!retrySecureControl("握手超时", nowMillis, out)) {
-                    finish(
-                        WirelessEndReason.Failed(WirelessStep.BLUETOOTH, "连上后 ${NearbySession.HANDSHAKE_TIMEOUT_MILLIS / 1000} 秒内握手没完成"),
+                BluetoothOutput.HandshakeTimedOut -> when {
+                    retrySecureControl("握手超时", nowMillis, out) -> Unit
+                    // 加密链路也不通：按通道号逐个直连。通道号是手机端 App 分配的，只能试。
+                    retryByChannel("握手超时", out) -> Unit
+                    else -> finish(
+                        WirelessEndReason.Failed(
+                            WirelessStep.BLUETOOTH,
+                            "连上后 ${NearbySession.HANDSHAKE_TIMEOUT_MILLIS / 1000} 秒内握手没完成" + triedChannelsNote(),
+                        ),
                         nowMillis, out,
                     )
                 }
@@ -601,6 +691,65 @@ class WirelessReceiverSession internal constructor(
     }
 
     // ---------------- 车机主动回连 ----------------
+
+    /**
+     * 按记住的通道号连不上手机：本次会话改按 SDP 再连一次（只试一次），并通知调用方把这个号忘掉。
+     * 返回 true 表示已经重新发起连接，调用方不要再结束会话。
+     *
+     * 通道号由手机端系统在开监听时分配，手机端 App 重启后会变，所以按号连不上是正常现象，退回 SDP 就能连上。
+     */
+    private fun retryChannelFallback(why: String, nowMillis: Long, out: Out): Boolean {
+        val target = reconnect ?: return false
+        // 只处理「一开始按记住的通道号连」这种情况。逐个试通道时的号是现试的，不是记住的，
+        // 拿它退回 SDP 会白绕一圈（扫描 → 失败 → 退回 SDP → 再扫）。
+        if (!startFromChannel) return false
+        val stale = controlChannel ?: return false
+        if (channelFallbackRetried) return false
+        val ep = control ?: return false
+        channelFallbackRetried = true
+        startFromChannel = false
+        controlChannel = null
+        diag(SessionLayer.SESSION, "按记住的通道 $stale 连不上手机（$why），改按 SDP 重连一次", out)
+        out.add(WirelessEvent.RememberedChannelStale(target.address, stale))
+        close(ep, out)
+        val next = newEndpoint(WirelessChannel.BLUETOOTH_CONTROL, listener = false)
+        control = next
+        out.add(
+            WirelessAction.ConnectRfcomm(
+                next.id, WirelessChannel.BLUETOOTH_CONTROL, target.address, NearbySession.BLUETOOTH_SERVICE_UUID, null,
+            ),
+        )
+        return true
+    }
+
+    /**
+     * 关掉当前的控制通道，改按下一个通道号直连；队列空了返回 false（调用方自己收尾）。
+     *
+     * 通道号是手机端 App 向系统申请的，落在 1～30，不同手机不一样；车机这边没有可靠的查询接口
+     * （安卓 9 深度定制的车机把 `getServiceChannel` 裁掉了），所以只能试。试错一个通道的代价是连不上、
+     * 或者连上后 5 秒握手超时。
+     */
+    private fun retryByChannel(why: String, out: Out): Boolean {
+        val target = reconnect ?: return false
+        val ch = channelQueue.removeFirstOrNull() ?: return false
+        val ep = control ?: return false
+        triedChannels.add(ch)
+        diag(SessionLayer.SESSION, "$why；改按通道号 $ch 直连（已试过 ${triedChannels.joinToString("、")}）", out)
+        close(ep, out)
+        val next = newEndpoint(WirelessChannel.BLUETOOTH_CONTROL, listener = false)
+        control = next
+        controlChannel = ch
+        out.add(
+            WirelessAction.ConnectRfcomm(
+                next.id, WirelessChannel.BLUETOOTH_CONTROL, target.address, NearbySession.BLUETOOTH_SERVICE_UUID, ch, secure = true,
+            ),
+        )
+        return true
+    }
+
+    /** 失败原因后面补一句试过哪些通道号（一个都没试过就不补）。 */
+    private fun triedChannelsNote(): String =
+        if (triedChannels.isEmpty()) "" else "，按通道号 ${triedChannels.joinToString("、")} 直连也不行"
 
     /**
      * 车机主动回连时，控制通道在不加密链路上失败了：改用加密链路再连一次（只试一次）。
@@ -722,6 +871,10 @@ class WirelessReceiverSession internal constructor(
                     authSucceeded = true
                     phoneVersion = a.phoneVersion
                     authDeadline = null
+                    // 按通道号直连并且握手成了：记住这个通道号，下次回连直接连它。
+                    val worked = controlChannel
+                    val phone = reconnect?.address
+                    if (worked != null && phone != null) onControlChannelWorked?.invoke(phone, worked)
                     out.common(SessionEvent.Authenticated(a.mode))
                     // 认证通过才开热点。开热点会让单射频车机断开自己的 WiFi，等扫码、等回连、
                     // 没通过认证的连接都不该付这个代价；手机约 1 秒后才发协商请求，到时还没开好就等开好再回。
@@ -991,6 +1144,10 @@ class WirelessReceiverSession internal constructor(
          * 不认这辆车时不到 1 秒（实车 2026-11）。
          */
         const val QUICK_DECLINE_MILLIS = 3_000L
+
+        /** 按 SDP 连不通时逐个试的通道号范围（含两端）：从高往低试。RFCOMM 通道号是 1～30。 */
+        const val CHANNEL_TRY_FROM = 30
+        const val CHANNEL_TRY_TO = 1
 
         fun describe(e: Throwable): String = e.javaClass.simpleName + (e.message?.let { "：$it" } ?: "")
     }

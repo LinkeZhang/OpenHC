@@ -53,6 +53,7 @@ import io.github.gcbond.openhc.platform.wifi.WifiDirectGroupOwner
 import io.github.gcbond.openhc.platform.wifi.WifiStatus
 import io.github.gcbond.openhc.settings.AppSettings
 import io.github.gcbond.openhc.settings.AudioPreferences
+import io.github.gcbond.openhc.settings.AutoConnectMode
 import io.github.gcbond.openhc.settings.ClarityPreferences
 import io.github.gcbond.openhc.settings.MediaKeyPreferences
 import io.github.gcbond.openhc.settings.WirelessNetworkPreferences
@@ -280,13 +281,13 @@ class WirelessController(
         teardown(current)
     }
 
-    /** 界面回到前台（含开机自动打开）：「自动连接手机」开着就拨最近连成功的那台（一次蓝牙连接只拨一次）。 */
+    /** 界面回到前台（含开机自动打开）：按「自动连接手机」的模式自动来一次（一次蓝牙连接只拨一次）。 */
     fun onAppForeground() = post {
         // 车主多半刚从系统设置页回来：权限已经给齐的话，把界面上那条过时的提示清掉。
         if (attempt == null && WirelessPermissions.missing(Build.VERSION.SDK_INT) { granted(it) }.isEmpty()) {
             apply(WirelessSignal.PermissionsSatisfied)
         }
-        dialFromUi("界面回到前台")
+        autoConnectFromUi("界面回到前台")
         // 在后台申请热点会被系统拒绝：回到前台时补一次（已经开着或在申请时什么都不做）。
         if (hotspotStandby) warmHotspot()
     }
@@ -331,9 +332,9 @@ class WirelessController(
     }
 
 
-    /** 从设置页回来：设置可能改了（例如刚打开「自动连接手机」），照界面回到前台一样看要不要拨。 */
+    /** 从设置页回来：设置可能改了（例如刚打开「自动连接手机」），照界面回到前台一样按模式来一次。 */
     fun onSettingsClosed() = post {
-        if (attempt == null) dialFromUi("从设置页回来")
+        if (attempt == null) autoConnectFromUi("从设置页回来")
     }
 
     /** 设置里切了「只用数据线连接」：开 → 手机还没连上的无线（等扫码、在拨）立刻停，之后不做无线；关 → 刷新空闲说明。 */
@@ -358,10 +359,28 @@ class WirelessController(
         // 手机已经连上的无线连接照常进行到结束，之后不再做无线。
     }
 
-    /** 设置里切了「自动连接手机」。 */
-    fun onConnectOnBluetoothChanged() = post {
+    /** 设置里切了「自动连接手机」的模式。 */
+    fun onAutoConnectChanged() = post {
         syncBluetoothReceiver()
-        refreshIdleStatus("切了自动连接手机")
+        refreshIdleStatus("切了自动连接手机的模式")
+        val mode = effectiveAutoConnectMode()
+        val current = attempt
+        // 正在等手机回连（BLE 广播模式）：改了模式就停掉这次等待，按新模式重新来一次。
+        if (current != null && current.kind == Kind.AUTO && isWaiting(current)) {
+            Log.i(TAG, "改了自动连接手机的模式（$mode），停止第 ${current.id} 次等待")
+            current.stopReason = StopReason.AUTO_OFF
+            current.causes.onUserStop()
+            apply(WirelessSignal.StopRequested)
+            teardown(current)
+            if (mode != AutoConnectMode.OFF) {
+                handler.post { if (attempt == null) autoConnectFromUi("切了自动连接手机的模式") }
+            }
+            return@post
+        }
+        // 切成「关闭」：之后的自动触发都不再开始。
+        if (mode == AutoConnectMode.OFF) return@post
+        // 改成「BLE 广播」或「车机客户端模式」：立刻按新模式来一次，不用等下次回到前台。
+        if (attempt == null && !waitingForUi) autoConnectFromUi("切了自动连接手机的模式")
     }
 
     /**
@@ -668,8 +687,60 @@ class WirelessController(
     }
 
     /**
-     * 界面在前台时（回到前台、开机自动打开、从设置页回来）拨最近连成功的那台。能查到手机蓝牙连没连着车机时只在连着时拨，
-     * 有线在等插线也请它让出；查不到时照拨（手机不在就连不上，热点要等连上手机的蓝牙才开，不碰车机 WiFi），但不打断有线。
+     * 界面在前台时按「自动连接手机」的模式自动来一次：
+     * - 车机客户端模式（[AutoConnectMode.CLIENT]）：拨最近连成功的那台（[dialFromUi]）；
+     * - BLE 广播（[AutoConnectMode.BEACON]）：进入等待，发广播等已配对的手机自己连上来（[begin] 的 Kind.AUTO）；
+     * - 关闭：什么都不做。
+     */
+    private fun autoConnectFromUi(why: String) {
+        refreshIdleStatus(why)
+        if (attempt != null || waitingForUi || wirelessPrefs.wiredOnly) return
+        when (effectiveAutoConnectMode()) {
+            AutoConnectMode.CLIENT -> dialFromUi(why)
+            AutoConnectMode.BEACON -> waitForBeacon(why)
+            AutoConnectMode.OFF, AutoConnectMode.AUTO -> Unit
+        }
+    }
+
+    /**
+     * BLE 广播模式：进入等待，发广播、开蓝牙监听，等已配对的手机自己连上来。用户点过停止就不再自动进（和拨手机一致），
+     * 手机蓝牙重新连上车机时由 [onPhoneBluetooth] 那条路恢复。
+     */
+    private fun waitForBeacon(why: String) {
+        if (userStopped) {
+            Log.i(TAG, "点过停止，回到界面不自动进入等待（$why）")
+            return
+        }
+        if (wirelessPrefs.knownPhones.isEmpty()) {
+            Log.i(TAG, "还没有用无线连成功过的手机，不进入等待（$why）")
+            return
+        }
+        if (wiredActive()) {
+            Log.i(TAG, "有线连接在进行，不进入等待（$why）")
+            return
+        }
+        Log.i(TAG, "按 BLE 广播模式进入等待（$why）")
+        begin(Kind.AUTO)
+    }
+
+    /**
+     * 真正要走的自动连接模式：设置里选了「自动」时按车机能不能发 BLE 广播分流（支持就发广播，不支持就走车机客户端模式）。
+     */
+    private fun effectiveAutoConnectMode(): AutoConnectMode {
+        val mode = wirelessPrefs.autoConnectMode
+        if (mode != AutoConnectMode.AUTO) return mode
+        val adapter = BluetoothStatus.adapter(app)
+        val supported = adapter != null && BleBeacon.support(adapter) is BleBeacon.Support.Available
+        val resolved = AutoConnectMode.resolve(mode, supported)
+        if (resolved == AutoConnectMode.CLIENT) {
+            Log.i(TAG, "自动连接手机选的是「自动」：这台车机发不了 BLE 广播，改走车机客户端模式")
+        }
+        return resolved
+    }
+
+    /**
+     * 车机客户端模式：拨最近连成功的那台。应用启动、回到前台就拨（这是「自动连接手机」的主触发点，不看手机蓝牙连没连着车机：
+     * 车机拨号本身就会建蓝牙链路，手机不在旁边就只是连不上）。手机蓝牙查得到没连着、而且有线正在用时让给有线。
      */
     private fun dialFromUi(why: String) {
         refreshIdleStatus(why)
@@ -680,13 +751,13 @@ class WirelessController(
         }
         val last = wirelessPrefs.lastPhone ?: return
         val connected = BluetoothStatus.adapter(app)?.let { phoneConnected(it, last) }
-        if (connected == false) {
-            Log.i(TAG, "最近那台手机的蓝牙没连着车机，不拨（$why）")
-            return
-        }
         if (connected == null && wiredActive()) {
             Log.i(TAG, "查不到手机蓝牙连没连着、有线在进行：不拨（$why）")
             return
+        }
+        if (connected == false) {
+            // 手机蓝牙没连着车机也照拨：车主刚上车时手机可能还没连上蓝牙，先拨就能抢在前面连好。
+            Log.i(TAG, "最近那台手机的蓝牙没连着车机，仍按设置去拨（$why）")
         }
         when (val decision = triggers.onUiShown(last, wirelessPrefs.knownPhones, SystemClock.elapsedRealtime())) {
             is ReconnectTriggers.Decision.Dial ->
@@ -697,6 +768,12 @@ class WirelessController(
 
     private fun onPhoneBluetoothConnected(address: String) {
         Log.i(TAG, "手机蓝牙连上了车机（${MacText.mask(address)}）")
+        // 车机客户端模式（默认）：车机主动拨这台手机。BLE 广播模式：不发拨号，等手机按广播自己连上来。
+        if (effectiveAutoConnectMode() == AutoConnectMode.BEACON) {
+            Log.i(TAG, "BLE 广播模式：不拨号，等手机按广播自己连上来")
+            if (attempt == null && !waitingForUi) waitForBeacon("手机蓝牙连上了")
+            return
+        }
         when (val decision = triggers.onBluetoothConnected(address, wirelessPrefs.knownPhones, SystemClock.elapsedRealtime())) {
             is ReconnectTriggers.Decision.Dial -> beginReconnect(decision.address, "手机蓝牙连上了", preemptWired = true)
             is ReconnectTriggers.Decision.Skip -> Log.i(TAG, "手机蓝牙连上了，不拨：${decision.reason}")
@@ -993,6 +1070,13 @@ class WirelessController(
          */
         val mic: MicInput = MicInput(app, AUDIO_ID_BASE + id)
         val session: WirelessReceiverSession = WirelessReceiverSession(config, sink, audio, mic)
+        init {
+            // 认证通过才记住通道号：连上不等于通道对（rk3399 实测通道 26 能连上但手机 1 秒就关）。
+            // 记住的是真正跑通握手的那一个，下次回连直接按它连。
+            session.onControlChannelWorked = { address, channel ->
+                wirelessPrefs.rememberChannel(address, channel)
+            }
+        }
         private val results = RunnerResults()
         val executor = WirelessPlatformExecutor(
             openRfcomm = { name, uuid, events -> RfcommServer(adapter, name, uuid, events, "OpenHC-Rfcomm-$id") },
@@ -1025,8 +1109,19 @@ class WirelessController(
         )
         val bridge: WirelessRunnerBridge = WirelessRunnerBridge(
             session,
-            reconnect?.let { target -> { now: Long -> session.startReconnect(target.address, target.name, now) } }
-                ?: dial?.let { target -> { now: Long -> session.startWithDial(target.address, target.name, now) } }
+            reconnect?.let { target ->
+                // 有记住的通道号就直连：跳过 SDP，避开同 UUID 的鸿蒙 Nearby 记录。
+                val known = wirelessPrefs.channel(target.address).takeIf { it > 0 }
+                val start: (Long) -> List<io.github.gcbond.openhc.core.session.WirelessOutput> =
+                    { now -> session.startReconnect(target.address, target.name, now, known) }
+                start
+            }
+                ?: dial?.let { target ->
+                    val known = wirelessPrefs.channel(target.address).takeIf { it > 0 }
+                    val start: (Long) -> List<io.github.gcbond.openhc.core.session.WirelessOutput> =
+                        { now -> session.startWithDial(target.address, target.name, now, known) }
+                    start
+                }
                 ?: session::start,
         ) { output -> executor.execute(output) }
         val runner: SocketRunner = SocketRunner(
@@ -1118,6 +1213,11 @@ class WirelessController(
                     current.phoneSeen = true
                     current.phoneAddress = event.address
                     current.beacon?.stop("手机经蓝牙连上了")
+                }
+                is WirelessEvent.RememberedChannelStale -> {
+                    // 手机端 App 重启过、通道号变了：忘掉，等这次按 SDP 连上后重新记。
+                    Log.i(TAG, "[${current.id}] 记住的通道 ${event.channel} 已失效（${MacText.mask(event.address)}），忘掉它")
+                    wirelessPrefs.forgetChannel(event.address)
                 }
                 is WirelessEvent.Ended -> current.beacon?.stop("连接结束")
                 else -> Unit

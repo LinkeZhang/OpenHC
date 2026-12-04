@@ -41,8 +41,13 @@ class RfcommClient(
 
     /** 主动连接的事件，在连接线程上按顺序回调，回调里不要阻塞。 */
     interface Events {
-        /** 连上了。 */
-        fun onConnected()
+        /**
+         * 连上了。[channel] 是这次实际用的 RFCOMM 通道号（1～30），读不到为 0。
+         *
+         * 按 SDP 连时这个通道号是系统查出来的；调用方把它记下来，下次直接按通道号连，不必再查 SDP——手机的 0xFE35
+         * 上还登记着鸿蒙 Nearby 的 `NearbyServerSocket`，按 UUID 查会查到两条，系统可能挑错。
+         */
+        fun onConnected(channel: Int)
 
         /** 没连上（地址不对、对端没在听、没权限、SDP 查不到服务等）。 */
         fun onConnectFailed(message: String)
@@ -125,6 +130,9 @@ class RfcommClient(
         } catch (e: SecurityException) {
             // 安卓 12 起停扫描要扫描权限；没有就不停，只是连得慢些。
         }
+        // 不在建链前判「手机上有没有这个服务」：`device.uuids` 只是系统缓存的 SDP 记录，经常只缓存了
+        // HFP/A2DP、没有 FE35，拿它判会把正常的回连直接拦死（rk3399 + Mate 40 实测过）。
+        // 缓存里没有不代表服务不存在，照常拨，连不上再由上层按加密链路、逐个通道号去试。
         val client = try {
             openByChannel(device) ?: openBySdp(device)
         } catch (e: IOException) {
@@ -142,7 +150,15 @@ class RfcommClient(
             client.connect()
         } catch (e: IOException) {
             closeQuietly(client)
-            return failConnect("连接失败：${describe(e)}")
+            // 快速失败（几百毫秒内就被中止）多半不是信号问题：手机的 0xFE35 上还有鸿蒙 Nearby 的 NearbyServerSocket，
+            // 按 UUID 查会查到两条，系统可能挑了那条，连上去立刻被中止。说清楚，免得下次又去查加密链路。
+            val why = if (channel == null) {
+                "手机上没有 OpenHC 的蓝牙服务（按 UUID 查到的记录连不上，可能是手机端 App 没在运行，" +
+                    "也可能这个 UUID 被系统 Nearby 占了）：${describe(e)}"
+            } else {
+                "按通道 $channel 连不上手机（手机端 App 可能重启过、通道号变了）：${describe(e)}"
+            }
+            return failConnect(why)
         } catch (e: SecurityException) {
             closeQuietly(client)
             return failConnect("没有蓝牙权限：${describe(e)}")
@@ -154,8 +170,27 @@ class RfcommClient(
         }
         if (!keep) return closeQuietly(client)
         daemon("$threadName-write") { writeLoop(client) }
-        if (!isClosed()) events.onConnected()
+        if (!isClosed()) events.onConnected(usedChannel(client))
         readLoop(client)
+    }
+
+    /**
+     * 这次连接实际用的 RFCOMM 通道号，读不到为 0。
+     *
+     * 按通道号直连时就是我们给的那个；按 SDP 连时是系统查出来的（AOSP 在 connect 成功后把 socket 信号里的通道号
+     * 存进 `mPort`，`getPort()` 是包内可见）。拿到它就记下来，下次可以跳过 SDP。
+     */
+    private fun usedChannel(client: BluetoothSocket): Int {
+        channel?.let { return it }
+        return try {
+            val method = BluetoothSocket::class.java.getDeclaredMethod("getPort")
+            method.isAccessible = true
+            (method.invoke(client) as? Int)?.takeIf { it in 1..MAX_RFCOMM_CHANNEL } ?: 0
+        } catch (e: ReflectiveOperationException) {
+            0
+        } catch (e: RuntimeException) {
+            0
+        }
     }
 
     /** 按 [channel] 直连用的 socket；没给通道号或拿不到系统接口时返回 null（改按 SDP）。 */
@@ -241,6 +276,7 @@ class RfcommClient(
         const val LINGER_MS = 200L
         const val READ_BUFFER_BYTES = 4096
         const val PEER_CLOSED_TEXT = "read return: -1"
+        const val MAX_RFCOMM_CHANNEL = 30
 
         fun daemon(name: String, body: () -> Unit) {
             val t = Thread(body, name)
