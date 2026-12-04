@@ -36,6 +36,7 @@ import io.github.gcbond.openhc.core.session.SocketRunner
 import io.github.gcbond.openhc.core.session.VideoParameters
 import io.github.gcbond.openhc.core.session.WirelessEndReason
 import io.github.gcbond.openhc.core.session.WirelessEvent
+import io.github.gcbond.openhc.core.session.WirelessOutput
 import io.github.gcbond.openhc.core.session.WirelessReceiverConfig
 import io.github.gcbond.openhc.core.session.WirelessReceiverSession
 import io.github.gcbond.openhc.core.session.WirelessRunnerBridge
@@ -54,6 +55,7 @@ import io.github.gcbond.openhc.platform.wifi.WifiDirectGroupOwner
 import io.github.gcbond.openhc.platform.wifi.WifiStatus
 import io.github.gcbond.openhc.settings.AppSettings
 import io.github.gcbond.openhc.settings.AudioPreferences
+import io.github.gcbond.openhc.settings.AutoConnectMode
 import io.github.gcbond.openhc.settings.ClarityPreferences
 import io.github.gcbond.openhc.settings.DiagnosticLog
 import io.github.gcbond.openhc.settings.MediaKeyPreferences
@@ -273,9 +275,9 @@ class WirelessController(
         teardown(current)
     }
 
-    /** 界面回到前台（含开机自动打开）：「自动连接手机」开着就拨最近连成功的那台（一次蓝牙连接只拨一次）。 */
+    /** 界面回到前台（含开机自动打开）：按「自动连接手机」的模式自动来一次（一次蓝牙连接只拨一次）。 */
     fun onAppForeground() = post {
-        dialFromUi("界面回到前台")
+        autoConnectFromUi("界面回到前台")
         // 在后台申请热点会被系统拒绝：回到前台时补一次（已经开着或在申请时什么都不做）。
         if (hotspotStandby) warmHotspot()
     }
@@ -316,9 +318,9 @@ class WirelessController(
         yieldWaiting(if (plugged) "插上了手机" else "有线要开始", anyKind = plugged)
     }
 
-    /** 从设置页回来：设置可能改了（例如刚打开「自动连接手机」），照界面回到前台一样看要不要拨。 */
+    /** 从设置页回来：设置可能改了（例如刚打开「自动连接手机」），照界面回到前台一样按模式来一次。 */
     fun onSettingsClosed() = post {
-        if (attempt == null) dialFromUi("从设置页回来")
+        if (attempt == null) autoConnectFromUi("从设置页回来")
     }
 
     /** 设置里切了「只用数据线连接」：开 → 手机还没连上的无线（等扫码、在拨）立刻停，之后不做无线；关 → 刷新空闲说明。 */
@@ -343,10 +345,28 @@ class WirelessController(
         // 手机已经连上的无线连接照常进行到结束，之后不再做无线。
     }
 
-    /** 设置里切了「自动连接手机」。 */
-    fun onConnectOnBluetoothChanged() = post {
+    /** 设置里切了「自动连接手机」的模式。 */
+    fun onAutoConnectChanged() = post {
         syncBluetoothReceiver()
-        refreshIdleStatus("切了自动连接手机")
+        refreshIdleStatus("切了自动连接手机的模式")
+        val mode = effectiveAutoConnectMode()
+        val current = attempt
+        // 正在等手机回连（BLE 广播模式）：改了模式就停掉这次等待，按新模式重新来一次。
+        if (current != null && current.kind == Kind.AUTO && isWaiting(current)) {
+            AppLog.i(TAG, "改了自动连接手机的模式（$mode），停止第 ${current.id} 次等待")
+            current.stopReason = StopReason.AUTO_OFF
+            current.causes.onUserStop()
+            apply(WirelessSignal.StopRequested)
+            teardown(current)
+            if (mode != AutoConnectMode.OFF) {
+                handler.post { if (attempt == null) autoConnectFromUi("切了自动连接手机的模式") }
+            }
+            return@post
+        }
+        // 切成「关闭」：之后的自动触发都不再开始。
+        if (mode == AutoConnectMode.OFF) return@post
+        // 改成「BLE 广播」或「车机客户端模式」：立刻按新模式来一次，不用等下次回到前台。
+        if (attempt == null && !waitingForUi) autoConnectFromUi("切了自动连接手机的模式")
     }
 
     /**
@@ -652,8 +672,60 @@ class WirelessController(
     }
 
     /**
-     * 界面在前台时（回到前台、开机自动打开、从设置页回来）拨最近连成功的那台。能查到手机蓝牙连没连着车机时只在连着时拨，
-     * 有线在等插线也请它让出；查不到时照拨（手机不在就连不上，热点要等连上手机的蓝牙才开，不碰车机 WiFi），但不打断有线。
+     * 界面在前台时按「自动连接手机」的模式自动来一次：
+     * - 车机客户端模式（[AutoConnectMode.CLIENT]）：拨最近连成功的那台（[dialFromUi]）；
+     * - BLE 广播（[AutoConnectMode.BEACON]）：进入等待，发广播等已配对的手机自己连上来（[begin] 的 Kind.AUTO）；
+     * - 关闭：什么都不做。
+     */
+    private fun autoConnectFromUi(why: String) {
+        refreshIdleStatus(why)
+        if (attempt != null || waitingForUi || wirelessPrefs.wiredOnly) return
+        when (effectiveAutoConnectMode()) {
+            AutoConnectMode.CLIENT -> dialFromUi(why)
+            AutoConnectMode.BEACON -> waitForBeacon(why)
+            AutoConnectMode.OFF, AutoConnectMode.AUTO -> Unit
+        }
+    }
+
+    /**
+     * BLE 广播模式：进入等待，发广播、开蓝牙监听，等已配对的手机自己连上来。用户点过停止就不再自动进（和拨手机一致），
+     * 手机蓝牙重新连上车机时由 [onPhoneBluetooth] 那条路恢复。
+     */
+    private fun waitForBeacon(why: String) {
+        if (userStopped) {
+            AppLog.i(TAG, "点过停止，回到界面不自动进入等待（$why）")
+            return
+        }
+        if (wirelessPrefs.knownPhones.isEmpty()) {
+            AppLog.i(TAG, "还没有用无线连成功过的手机，不进入等待（$why）")
+            return
+        }
+        if (wiredActive()) {
+            AppLog.i(TAG, "有线连接在进行，不进入等待（$why）")
+            return
+        }
+        AppLog.i(TAG, "按 BLE 广播模式进入等待（$why）")
+        begin(Kind.AUTO)
+    }
+
+    /**
+     * 真正要走的自动连接模式：设置里选了「自动」时按车机能不能发 BLE 广播分流（支持就发广播，不支持就走车机客户端模式）。
+     */
+    private fun effectiveAutoConnectMode(): AutoConnectMode {
+        val mode = wirelessPrefs.autoConnectMode
+        if (mode != AutoConnectMode.AUTO) return mode
+        val adapter = BluetoothStatus.adapter(app)
+        val supported = BleBeacon.support(adapter) is BleBeacon.Support.Available
+        val resolved = AutoConnectMode.resolve(mode, supported)
+        if (resolved == AutoConnectMode.CLIENT) {
+            AppLog.i(TAG, "自动连接手机选的是「自动」：这台车机发不了 BLE 广播，改走车机客户端模式")
+        }
+        return resolved
+    }
+
+    /**
+     * 车机客户端模式：拨最近连成功的那台。应用启动、回到前台就拨（这是「自动连接手机」的主触发点，不看手机蓝牙连没连着车机：
+     * 车机拨号本身就会建蓝牙链路，手机不在旁边就只是连不上）。手机蓝牙查得到没连着、而且有线正在用时让给有线。
      */
     private fun dialFromUi(why: String) {
         refreshIdleStatus(why)
@@ -664,13 +736,13 @@ class WirelessController(
         }
         val last = wirelessPrefs.lastPhone ?: return
         val connected = BluetoothStatus.adapter(app)?.let { phoneConnected(it, last) }
-        if (connected == false) {
-            AppLog.i(TAG, "最近那台手机的蓝牙没连着车机，不拨（$why）")
-            return
-        }
         if (connected == null && wiredActive()) {
             AppLog.i(TAG, "查不到手机蓝牙连没连着、有线在进行：不拨（$why）")
             return
+        }
+        if (connected == false) {
+            // 手机蓝牙没连着车机也照拨：车主刚上车时手机可能还没连上蓝牙，先拨就能抢在前面连好。
+            AppLog.i(TAG, "最近那台手机的蓝牙没连着车机，仍按设置去拨（$why）")
         }
         when (val decision = triggers.onUiShown(last, wirelessPrefs.knownPhones, SystemClock.elapsedRealtime())) {
             is ReconnectTriggers.Decision.Dial ->
@@ -681,6 +753,12 @@ class WirelessController(
 
     private fun onPhoneBluetoothConnected(address: String) {
         AppLog.i(TAG, "手机蓝牙连上了车机（${MacText.mask(address)}）")
+        // 车机客户端模式（默认）：车机主动拨这台手机。BLE 广播模式：不发拨号，等手机按广播自己连上来。
+        if (effectiveAutoConnectMode() == AutoConnectMode.BEACON) {
+            AppLog.i(TAG, "BLE 广播模式：不拨号，等手机按广播自己连上来")
+            if (attempt == null && !waitingForUi) waitForBeacon("手机蓝牙连上了")
+            return
+        }
         when (val decision = triggers.onBluetoothConnected(address, wirelessPrefs.knownPhones, SystemClock.elapsedRealtime())) {
             is ReconnectTriggers.Decision.Dial -> beginReconnect(decision.address, "手机蓝牙连上了", preemptWired = true)
             is ReconnectTriggers.Decision.Skip -> AppLog.i(TAG, "手机蓝牙连上了，不拨：${decision.reason}")
@@ -946,7 +1024,7 @@ class WirelessController(
         /** 这次等待是这台手机的经典蓝牙连上才开始的（地址），其他为 null。 */
         val bluetoothTrigger: String?,
         /** 车机主动回连的目标（[Kind.RECONNECT]），其他为 null。 */
-        reconnect: ReconnectTarget?,
+        val reconnect: ReconnectTarget?,
         /** 有线是为这次让出来的：结束后让有线回到等插线。 */
         val resumeWiredAfter: Boolean = false,
         /** 扫码等待时同时由车机去拨的手机（[Kind.MANUAL] 点「开始」时），其他为 null。 */
@@ -1011,12 +1089,9 @@ class WirelessController(
             onEvent = { event -> onWirelessEvent(this, event) },
             log = { AppLog.i(TAG, "[$id] $it") },
         )
-        val bridge: WirelessRunnerBridge = WirelessRunnerBridge(
-            session,
-            reconnect?.let { target -> { now: Long -> session.startReconnect(target.address, target.name, now) } }
-                ?: dial?.let { target -> { now: Long -> session.startWithDial(target.address, target.name, now) } }
-                ?: session::start,
-        ) { output -> executor.execute(output) }
+        val bridge: WirelessRunnerBridge = WirelessRunnerBridge(session, startAction()) {
+            output -> executor.execute(output)
+        }
         val runner: SocketRunner = SocketRunner(
             bridge,
             { event -> onProtocolEvent(this, event) },
@@ -1058,10 +1133,27 @@ class WirelessController(
             results.runner = runner
             results.bridge = bridge
             bridge.attach(runner)
+            // 按通道号直连并且握手成了：记住这个通道号，下次回连直接连它，省掉从 30 往下逐个试。
+            val settings = AppSettings(app)
+            session.onControlChannelWorked = { address, channel -> settings.rememberControlChannel(address, channel) }
         }
     }
 
     /** 视频回调的转接：解码器要等协商出参数才建，建好前到的帧丢掉（第一帧总在 PLAY 之后）。 */
+    /** 这次的启动动作：主动回连（带上次记住的通道号）、边等扫码边拨，或者只等手机连进来。 */
+    private fun Attempt.startAction(): (Long) -> List<WirelessOutput> {
+        val target = reconnect
+        if (target != null) {
+            val remembered = AppSettings(app).rememberedControlChannel(target.address)
+            return { now -> session.startReconnect(target.address, target.name, now, remembered) }
+        }
+        val dialTarget = dial
+        if (dialTarget != null) {
+            return { now -> session.startWithDial(dialTarget.address, dialTarget.name, now) }
+        }
+        return session::start
+    }
+
     private class ForwardingSink : AccessUnitSink {
         @Volatile
         var target: AccessUnitSink? = null

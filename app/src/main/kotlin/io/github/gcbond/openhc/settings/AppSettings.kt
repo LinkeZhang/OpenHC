@@ -21,6 +21,20 @@ class AppSettings(context: Context) {
             ?: DisplayPlan.DEFAULT_UI_SCALE
         set(value) = prefs.edit { putInt(KEY_UI_SCALE, value) }
 
+    /**
+     * 上次主动回连手机时试出来的蓝牙控制通道号（按手机地址记）；没试过为 null。
+     *
+     * 有的车机蓝牙栈按 SDP 连是坏的，只能按通道号直连；通道号是手机端 App 分配的，试一次就能记住。
+     * 记住之后下次直接连这个通道，不用再从 30 往下试。
+     */
+    fun rememberedControlChannel(phoneAddress: String): Int? =
+        prefs.getInt(channelKey(phoneAddress), 0).takeIf { it in 1..30 }
+
+    fun rememberControlChannel(phoneAddress: String, channel: Int) {
+        if (channel !in 1..30) return
+        prefs.edit { putInt(channelKey(phoneAddress), channel) }
+    }
+
     /** 用户手填的车机蓝牙地址（原样保存，用的时候再校验）；没填为 null。 */
     var manualBluetoothAddress: String?
         get() = prefs.getString(KEY_MANUAL_BT, null)?.takeIf { it.isNotBlank() }
@@ -91,6 +105,9 @@ class AppSettings(context: Context) {
         }
 
     private companion object {
+        /** 按手机地址分别存，键是「前缀 + 去掉冒号的地址」。 */
+        fun channelKey(address: String) = "control_channel_" + address.replace(":", "").lowercase()
+
         const val FILE = "openhc-settings"
         const val KEY_PROCESS_RUNNING = "process_running"
         const val KEY_PENDING_PORT = "pending_control_port"

@@ -15,6 +15,7 @@ import io.github.gcbond.openhc.connection.ConnectionUiState
 import io.github.gcbond.openhc.connection.Notice
 import io.github.gcbond.openhc.connection.Phase
 import io.github.gcbond.openhc.connection.Step
+import io.github.gcbond.openhc.settings.AutoConnectMode
 import io.github.gcbond.openhc.settings.WiredNetworkMode
 import io.github.gcbond.openhc.settings.WiredNetworkPreferences
 import io.github.gcbond.openhc.settings.WirelessPreferences
@@ -829,10 +830,15 @@ internal class HomeView(context: Context) : ScrollView(context) {
     }
 }
 
-/** 当前模式一句话：「无线 + 有线」或「只用数据线」，后面接开着的自动连接选项。首页页脚和设置页底部共用。 */
+/** 当前模式一句话：「无线 + 有线」或「只用数据线」，后面接自动连接手机的模式。首页页脚和设置页底部共用。 */
 internal fun modeSummary(context: Context, prefs: WirelessPreferences): String {
     if (prefs.wiredOnly) return context.getString(R.string.home_mode_wired_only)
     val parts = mutableListOf(context.getString(R.string.home_mode_both))
-    if (prefs.connectOnBluetooth) parts += context.getString(R.string.home_mode_connect_on_bt)
+    when (prefs.autoConnectMode) {
+        AutoConnectMode.CLIENT -> parts += context.getString(R.string.home_mode_auto_client)
+        AutoConnectMode.BEACON -> parts += context.getString(R.string.home_mode_auto_beacon)
+        AutoConnectMode.AUTO -> parts += context.getString(R.string.home_mode_auto_auto)
+        AutoConnectMode.OFF -> Unit
+    }
     return parts.joinToString(" · ")
 }

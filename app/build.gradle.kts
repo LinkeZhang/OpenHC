@@ -73,8 +73,13 @@ android {
         // 0.3.5（320）：微信语音期间控制连接和数据连接在送同一份声音，两个播放器各放一遍（糊、闷、像被压住），
         // 数据连接在送时丢掉控制连接那一路（ControlAudioSupersede）；播放器放空恢复时补 flush，
         // 修「同一句话重复播好几遍 / 抢拍」。
-        versionCode = 320
-        versionName = "0.3.5-android4"
+        // 0.3.6（321）：「自动连接手机」从开关改成四选一——自动 / 车机客户端模式（默认）/ BLE 广播 / 关闭。
+        // 「自动」按车机是否支持 BLE 广播分流；车机客户端模式＝应用启动/回前台就按记住的通道号拨上次那台手机；
+        // 关掉正在等广播的 AUTO 会立刻收手。旧布尔键 connect_on_bluetooth 保留做迁移（开→车机客户端，关→关闭）。
+        // 首页「快速回连」默认改成开。另修：GM-W（5.1 / API 22）点快速回连闪退（getAchievableFrameRatesFor 是
+        // API 23 才有，抛 NoSuchMethodError 把连接线程带崩）。
+        versionCode = 321
+        versionName = "0.3.6-android4"
         // 方法数超过 64K，安卓 4.x 要用 MultiDex 分包（5.0 起系统自带）。
         multiDexEnabled = true
     }

@@ -33,10 +33,13 @@ import io.github.gcbond.openhc.platform.media.AudioPreview
 import io.github.gcbond.openhc.platform.media.AudioStreamChoice
 import io.github.gcbond.openhc.platform.media.AudioUsage
 import io.github.gcbond.openhc.platform.media.DecoderCatalog
+import io.github.gcbond.openhc.platform.bluetooth.BleBeacon
+import io.github.gcbond.openhc.platform.bluetooth.BluetoothStatus
 import io.github.gcbond.openhc.platform.net.VpnConsent
 import io.github.gcbond.openhc.settings.AppLog
 import io.github.gcbond.openhc.settings.AppSettings
 import io.github.gcbond.openhc.settings.AudioPreferences
+import io.github.gcbond.openhc.settings.AutoConnectMode
 import io.github.gcbond.openhc.settings.ClarityPreferences
 import io.github.gcbond.openhc.settings.MediaKeyPreferences
 import io.github.gcbond.openhc.settings.PcmPhoneRecord
@@ -904,17 +907,8 @@ internal class SettingsView(context: Context) : ScrollView(context) {
             rebuild()
         }
 
-        // 自动连接手机。
-        rows += switchRow(
-            context = context,
-            title = context.getString(R.string.settings_wireless_connect_on_bt),
-            description = context.getString(R.string.settings_wireless_connect_on_bt_hint),
-            checked = wirelessPrefs.connectOnBluetooth,
-        ) { value ->
-            wirelessPrefs.connectOnBluetooth = value
-            (context.applicationContext as? io.github.gcbond.openhc.OpenHcApp)?.wireless?.onConnectOnBluetoothChanged()
-            rebuild()
-        }
+        // 自动连接手机：四种模式（默认车机客户端模式，即快速回连）。
+        rows += autoConnectModeRow(wirelessPrefs, rebuild)
 
         // 开机静默连接。
         rows += switchRow(
@@ -974,6 +968,55 @@ internal class SettingsView(context: Context) : ScrollView(context) {
         }
 
         return settingsGroup(context, context.getString(R.string.settings_boot_title), showTitle = !railMode, rows = rows)
+    }
+
+    /**
+     * 自动连接手机：四张卡片选一个（自动 / 车机客户端模式 / BLE 广播 / 关闭），默认车机客户端模式（快速回连）。
+     * 选中的模式在应用启动、回到前台时按它自动连；「自动」按车机能不能发 BLE 广播分流。改完立即生效。
+     */
+    private fun autoConnectModeRow(wirelessPrefs: WirelessPreferences, rebuild: () -> Unit): View {
+        val modes = AutoConnectMode.entries
+        val current = wirelessPrefs.autoConnectMode
+        val selected = modes.indexOf(current).coerceAtLeast(0)
+        val adapter = BluetoothStatus.adapter(context)
+        val bleSupported = BleBeacon.support(adapter) is BleBeacon.Support.Available
+        // 「自动」这张卡把这次会走哪条路直接写出来，车主不用自己判断车机支不支持广播。
+        val autoText = context.getString(
+            if (bleSupported) R.string.settings_auto_mode_auto_ble else R.string.settings_auto_mode_auto_client,
+        )
+        return cardChoiceRow(
+            context = context,
+            title = context.getString(R.string.settings_auto_mode),
+            options = listOf(
+                CardOption(context.getString(R.string.settings_auto_mode_auto), autoText),
+                CardOption(
+                    context.getString(R.string.settings_auto_mode_client),
+                    context.getString(R.string.settings_auto_mode_client_text),
+                ),
+                CardOption(
+                    context.getString(R.string.settings_auto_mode_beacon),
+                    context.getString(R.string.settings_auto_mode_beacon_text),
+                ),
+                CardOption(
+                    context.getString(R.string.settings_auto_mode_off),
+                    context.getString(R.string.settings_auto_mode_off_text),
+                ),
+            ),
+            selected = selected,
+            description = context.getString(R.string.settings_auto_mode_hint),
+            detail = { index ->
+                when (modes[index]) {
+                    AutoConnectMode.CLIENT -> detailNote(context, context.getString(R.string.settings_auto_mode_client_note))
+                    AutoConnectMode.BEACON -> detailNote(context, context.getString(R.string.settings_auto_mode_beacon_note))
+                    AutoConnectMode.AUTO -> detailNote(context, context.getString(R.string.settings_auto_mode_auto_note))
+                    AutoConnectMode.OFF -> null
+                }
+            },
+        ) { index ->
+            wirelessPrefs.autoConnectMode = modes[index]
+            (context.applicationContext as? io.github.gcbond.openhc.OpenHcApp)?.wireless?.onAutoConnectChanged()
+            rebuild()
+        }
     }
 
     private fun lastBootText(record: BootRecord): String {

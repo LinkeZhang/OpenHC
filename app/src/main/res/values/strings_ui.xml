@@ -29,6 +29,9 @@
     <string name="home_mode_both">无线 + 有线</string>
     <string name="home_mode_wired_only">只用数据线</string>
     <string name="home_mode_connect_on_bt">自动连接手机</string>
+    <string name="home_mode_auto_client">自动连接：车机客户端模式</string>
+    <string name="home_mode_auto_beacon">自动连接：BLE 广播</string>
+    <string name="home_mode_auto_auto">自动连接：自动</string>
 
     <!-- 设置页：分组名与分段选择里的短选项 -->
     <string name="settings_group_picture">画面</string>

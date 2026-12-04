@@ -160,7 +160,13 @@ object DisplayPlan {
     fun decoderMaxFps(screen: ScreenSpec, softwareDecode: Boolean): Int {
         val canvas = canvasOf(screen.width, screen.height, softwareDecode)
         val mode = if (softwareDecode) DecoderCatalog.Mode.SOFTWARE_ONLY else DecoderCatalog.Mode.AUTO
-        return DecoderCatalog.achievableFps(canvas.width, canvas.height, mode)
+        // 这一项只是「给声明帧率设上限」的优化：查不到就不设上限，绝不能因为它把整条连接搞崩。
+        // 老系统上系统接口缺失抛的是 Error（NoSuchMethodError / NoClassDefFoundError），不是 Exception。
+        return try {
+            DecoderCatalog.achievableFps(canvas.width, canvas.height, mode)
+        } catch (e: Throwable) {
+            0
+        }
     }
 
     fun keyFrameInterval(fps: Int): Int {

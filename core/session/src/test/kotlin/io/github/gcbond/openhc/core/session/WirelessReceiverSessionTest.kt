@@ -107,7 +107,8 @@ class WirelessReceiverSessionTest {
         }
         fun btClosed(channel: WirelessChannel) = record(session.onClosed(btId(channel), now))
         fun btError(channel: WirelessChannel) = record(session.onIoError(btId(channel), "测试错误", now))
-        fun startReconnect(name: String = "Phone") = record(session.startReconnect(WirelessSynthetic.PHONE_BLUETOOTH, name, now))
+        fun startReconnect(name: String = "Phone", channel: Int? = null) =
+            record(session.startReconnect(WirelessSynthetic.PHONE_BLUETOOTH, name, now, channel))
         fun startWithDial(name: String = "Phone") = record(session.startWithDial(WirelessSynthetic.PHONE_BLUETOOTH, name, now))
 
         /** 扫码监听接受的那条控制连接（[startWithDial] 时监听和拨号同在一个通道上，[btId] 指向拨号那条）。 */
@@ -808,17 +809,47 @@ class WirelessReceiverSessionTest {
         }
         // 不加密链路上握手没成：不结束，改走加密链路再连一次（换一个新 id，旧的先关掉）。
         assertEquals(
-            listOf("diag", "rfcomm-close BLUETOOTH_CONTROL", "rfcomm-connect BLUETOOTH_CONTROL $controlUuid 按 SDP 加密"),
+            listOf(
+                "diag", "diag", "rfcomm-close BLUETOOTH_CONTROL",
+                "rfcomm-connect BLUETOOTH_CONTROL $controlUuid 按 SDP 加密",
+            ),
             d.tick(6_000),
         )
         assertTrue(d.outputs.none { it is WirelessEvent.Ended })
-        // 加密链路也连上了，仍然没有握手：这一次直接结束，不再重试，原因里带上收发统计。
+        // 加密链路也连上了，仍然没有握手：不再结束，改按通道号逐个直连（从高往低）。
         d.btConnected(WirelessChannel.BLUETOOTH_CONTROL)
-        d.tick(12_000)
         assertEquals(
-            "蓝牙控制通道失败（连上后 5 秒内握手没完成（收到 0 字节 / 0 帧，握手还缺 版本、摘要、加密））",
-            d.ended().toString(),
+            listOf(
+                "diag", "diag", "rfcomm-close BLUETOOTH_CONTROL",
+                "rfcomm-connect BLUETOOTH_CONTROL $controlUuid 通道 30 加密",
+            ),
+            d.tick(12_000),
         )
+        assertTrue(d.outputs.none { it is WirelessEvent.Ended })
+    }
+
+    @Test
+    fun reconnectHandshakeTimeoutTriesChannelsUntilQueueEmpty() {
+        val d = Driver()
+        d.startReconnect()
+        d.btConnected(WirelessChannel.BLUETOOTH_CONTROL)
+        d.layers.bluetooth.nextTickAtMillis = 6_000
+        d.layers.bluetooth.onTickHandler = { now ->
+            if (now >= 6_000) listOf(BluetoothOutput.HandshakeTimedOut("收到 0 字节 / 0 帧")) else emptyList()
+        }
+        d.tick(6_000)   // 不加密 → 加密
+        d.btConnected(WirelessChannel.BLUETOOTH_CONTROL)
+        // 通道号从 30 往下试：每个都要换一个新 id 直连。
+        var now = 12_000L
+        for (expected in listOf(30, 29, 28)) {
+            d.tick(now)
+            val connect = d.outputs.last { it is WirelessAction.ConnectRfcomm } as WirelessAction.ConnectRfcomm
+            assertEquals(expected, connect.rfcommChannel)
+            assertTrue(connect.secure)
+            d.btConnected(WirelessChannel.BLUETOOTH_CONTROL)
+            now += 6_000
+        }
+        assertTrue(d.outputs.none { it is WirelessEvent.Ended })
     }
 
     @Test
@@ -979,9 +1010,31 @@ class WirelessReceiverSessionTest {
     fun reconnectEndsWhenPhoneUnreachable() {
         val d = Driver()
         d.startReconnect()
+        // 按 SDP 连不上：先别结束，逐个通道试（通道号只能试出来）。试完 30 个通道都不成才结束。
+        for (ch in 30 downTo 1) {
+            d.btConnectError(WirelessChannel.BLUETOOTH_CONTROL)
+            val connect = d.outputs.last { it is WirelessAction.ConnectRfcomm } as WirelessAction.ConnectRfcomm
+            assertEquals(ch, connect.rfcommChannel)
+        }
         d.btConnectError(WirelessChannel.BLUETOOTH_CONTROL)
-        assertEquals("连不上手机：测试错误", assertIs<WirelessEndReason.ReconnectFailed>(d.ended()).detail)
+        val reason = assertIs<WirelessEndReason.ReconnectFailed>(d.ended())
+        assertEquals("连不上手机：测试错误", reason.detail)
         assertTrue(d.layers.calls.none { it.startsWith("bt.create") })
+    }
+
+    @Test
+    fun reconnectChannelRetryStopsAtFirstWorkingChannel() {
+        val d = Driver()
+        d.startReconnect()
+        // 第一次（按 SDP）失败 → 试通道 30；再失败 → 试通道 29；29 连上了就不再换。
+        d.btConnectError(WirelessChannel.BLUETOOTH_CONTROL)
+        d.btConnectError(WirelessChannel.BLUETOOTH_CONTROL)
+        d.btConnected(WirelessChannel.BLUETOOTH_CONTROL)
+        val connect = d.outputs.last { it is WirelessAction.ConnectRfcomm } as WirelessAction.ConnectRfcomm
+        assertEquals(29, connect.rfcommChannel)
+        // 握手也成了之后，队列不再被消费：没有新的直连动作。
+        d.btData(WirelessChannel.BLUETOOTH_CONTROL, "hs")
+        assertTrue(d.outputs.none { it is WirelessEvent.Ended })
     }
 
     @Test

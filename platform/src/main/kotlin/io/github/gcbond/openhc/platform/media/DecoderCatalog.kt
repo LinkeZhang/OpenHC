@@ -108,7 +108,10 @@ object DecoderCatalog {
      * 延迟越积越大、最后把连接拖断（见 [Mode] 的说明）。
      */
     fun achievableFps(width: Int, height: Int, mode: Mode = Mode.AUTO): Int {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) return 0
+        // getAchievableFrameRatesFor 是安卓 6.0（API 23）才有的。只判 LOLLIPOP 不够：安卓 5.0/5.1 上
+        // 方法根本不存在，直接抛 NoSuchMethodError（是 Error 不是 RuntimeException，catch 不到），
+        // 一路炸到调用方把整条连接线程带崩——实测 GM-W（5.1 / API 22）点快速回连就闪退。
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return 0
         val target = candidates(width, height, mode).firstOrNull { it.sizeSupported } ?: return 0
         val entry = decoders.firstOrNull { it.info.name == target.name } ?: return 0
         return try {
@@ -116,6 +119,11 @@ object DecoderCatalog {
         } catch (e: RuntimeException) {
             0
         } catch (e: IllegalArgumentException) {
+            0
+        } catch (e: NoSuchMethodError) {
+            // 少数车机把 framework 裁过：版本号够但方法没了。查不到就当没有上限。
+            0
+        } catch (e: LinkageError) {
             0
         }
     }
