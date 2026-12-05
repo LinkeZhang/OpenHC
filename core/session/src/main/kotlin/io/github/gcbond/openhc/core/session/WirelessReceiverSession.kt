@@ -429,6 +429,9 @@ class WirelessReceiverSession internal constructor(
                 close(ep, out)
                 when {
                     phoneOnWifi -> diag(SessionLayer.SESSION, "蓝牙控制通道被手机关闭（WiFi 已接上，会话继续）", out)
+                    // 扫描通道号时撞上手机系统服务（PBAP/MAP/HFP），用户在手机上点「不允许」后手机会直接关连接：
+                    // 这不是「手机不同意连 OpenHC」，只是这条通道不对，接着试下一个通道。
+                    continueScanningAfterRejected("手机关了通道 $controlChannel（多半是系统服务通道）", out) -> Unit
                     reconnect != null && !authSucceeded -> finish(
                         WirelessEndReason.ReconnectFailed(if (awaitingPhone) "手机没同意（关了连接）" else "手机关了蓝牙控制通道"),
                         nowMillis, out,
@@ -478,6 +481,9 @@ class WirelessReceiverSession internal constructor(
                 // 连都连不上（车机蓝牙栈按 SDP 查到了服务却不建链，报 read ret: -1）时也逐个通道试：
                 // 这类车机上通道号只能靠试，试对了才连得上。
                 if (ep.state == State.OPENING && retryByChannel("$what：$message", out)) return@session
+                // 连上了却出错，多半是撞上了手机系统服务通道（PBAP/MAP/HFP）：同样接着试下一个通道。
+                close(ep, out)
+                if (continueScanningAfterRejected("$what：$message", out)) return@session
                 finish(WirelessEndReason.ReconnectFailed("$what：$message"), nowMillis, out)
             }
             ep === network -> {
@@ -640,6 +646,25 @@ class WirelessReceiverSession internal constructor(
         )
         redial(target, ch, secure = true, out)
         return true
+    }
+
+    /**
+     * 正在按通道号扫描时，这条通道被手机拒了或关了：不结束会话，接着试下一个通道。
+     *
+     * 为什么要有它：RFCOMM 通道号 1～30 全手机共享，手机的 PBAP（读通讯录）、MAP（读短信）、HFP（通话）
+     * 各占一个。车机扫描时必然会先撞上这些通道，手机会弹「是否允许访问短信和通话记录」。
+     * 用户点「不允许」时手机**直接关掉连接**——以前这里当成「手机不同意」就结束整轮扫描，
+     * 于是点过一次不允许之后快速回连就再也连不上了（P9 实测）。点「允许」也一样：连上的是 PBAP，
+     * OpenHC 的握手永远不成，只能靠超时换下一个通道。
+     *
+     * 所以判据只认「这条通道上 OpenHC 的握手有没有走通」：没走通就是「这条通道不是 OpenHC 的」，
+     * 关掉接着试下一个；真的所有通道都试完了，才由调用方收尾。
+     * 握手走通了（[authRequestedAt] 非 0，车机已经在请手机开认证子通道）之后再被关，才是真的
+     * 「手机不同意」，照旧结束。
+     */
+    private fun continueScanningAfterRejected(reason: String, out: Out): Boolean {
+        if (reconnect == null || authSucceeded || awaitingPhone || authRequestedAt != 0L) return false
+        return retryByChannel(reason, out)
     }
 
     /** 关掉当前的控制通道，用新的链路/通道号重连。 */

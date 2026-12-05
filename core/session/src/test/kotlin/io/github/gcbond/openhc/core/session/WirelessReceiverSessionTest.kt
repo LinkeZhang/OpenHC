@@ -881,6 +881,56 @@ class WirelessReceiverSessionTest {
     }
 
     @Test
+    fun reconnectKeepsScanningWhenPhoneClosesSystemServiceChannel() {
+        // 扫描时先撞上手机的系统服务通道（PBAP 读通讯录、MAP 读短信、HFP 通话）：用户点「不允许」后
+        // 手机会直接关连接。这不是「手机不同意连 OpenHC」，只是这条通道不对，必须接着试下一个通道，
+        // 不能结束整轮扫描（P9 实测：以前一结束就再也连不上，只能取消配对重来）。
+        val d = Driver()
+        d.startReconnect(channel = 6)
+        d.btConnected(WirelessChannel.BLUETOOTH_CONTROL)
+        assertEquals(
+            listOf(
+                "rfcomm-close BLUETOOTH_CONTROL", "diag",
+                "rfcomm-connect BLUETOOTH_CONTROL $controlUuid 通道 30 加密",
+            ),
+            d.btClosed(WirelessChannel.BLUETOOTH_CONTROL),
+        )
+        assertTrue(d.outputs.none { it is WirelessEvent.Ended })
+    }
+
+    @Test
+    fun reconnectKeepsScanningWhenSystemServiceChannelErrors() {
+        // 撞上系统服务通道时手机也可能不关连接、而是让读写出错：同样接着试下一个通道。
+        val d = Driver()
+        d.startReconnect(channel = 6)
+        d.btConnected(WirelessChannel.BLUETOOTH_CONTROL)
+        assertEquals(
+            listOf(
+                "rfcomm-close BLUETOOTH_CONTROL", "diag",
+                "rfcomm-connect BLUETOOTH_CONTROL $controlUuid 通道 30 加密",
+            ),
+            d.btConnectError(WirelessChannel.BLUETOOTH_CONTROL),
+        )
+        assertTrue(d.outputs.none { it is WirelessEvent.Ended })
+    }
+
+    @Test
+    fun reconnectStopsWhenPhoneClosesAfterHandshake() {
+        // 握手已经走通（车机已经在请手机开认证子通道）之后再被关，才是真的「手机不同意」，照旧结束。
+        val d = Driver()
+        d.startReconnect(channel = 6)
+        d.btConnected(WirelessChannel.BLUETOOTH_CONTROL)
+        d.btData(WirelessChannel.BLUETOOTH_CONTROL, "hs")
+        assertEquals(
+            listOf(
+                "rfcomm-close BLUETOOTH_CONTROL",
+                "event Ended(主动回连没成（手机关了蓝牙控制通道）)",
+            ),
+            d.btClosed(WirelessChannel.BLUETOOTH_CONTROL),
+        )
+    }
+
+    @Test
     fun reconnectDeclinedKeepsControlAndAcceptsPhoneOwnRequest() {
         val d = Driver()
         d.startReconnect()
