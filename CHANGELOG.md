@@ -1,5 +1,49 @@
 # 更新记录
 
+## 0.3.7-android4（2026-12-08）
+
+### 打通车机侧通话音频（虚拟 Modem）
+
+以前在车机上打 HiCar 电话，声音始终留在手机本体，车机扬声器不响、车机麦克风也不起作用。
+根因在车机侧的服务声明和会话处理，手机侧本来就是支持的（市售第三方车机盒子都能正常通话）。
+
+手机判定「车机能不能接通话音频」只看两件事：服务声明里有没有 `256`（`virmodemmic1`）和
+`512`（`virmodemspeaker1`）。两个都在，它才把通话声音从手机本体挪到车机。这一版把缺的三块补齐了。
+
+**服务声明与设备消息。** 声明里补上 256/512；手机用 `virtualModem` 能力查询时回 `errorCode=100000`
+（别的值它认为车机不支持）。虚拟 Modem 跟随麦克风开关：开了麦克风才声明，避免占着不用。
+
+**双方向数据会话。** 通话下行是手机触发、车机开 UDP 端口后在 SETUP 里告诉它连过来；上行反过来，
+车机回完 SETUP 的 200 就得开始送声音——因为车机那个 UDP 端口是 bind 出来的监听口，手机不会先发包，
+等首包永远等不到。目标地址取手机 SETUP 里 `client_port` 给的口，逐包指定（这个 socket 没有 connect）。
+
+**下行（手机 → 车机）。** 实测每个 UDP 包是 `AB ‖ BE16 长度 ‖ IV16 ‖ AES-128-CTR 密文`，
+解开是 RTP + 12 字节载荷头 + AAC-LC（每帧约 21ms）。这套格式和媒体音频完全一致，
+直接复用 `AudioDepacketizer` 拆包，解出的包标 `route=CALL` 走通话音轨播放。
+
+**上行（车机 → 手机）。** 这里踩了一个坑：`Codec` 有两套编号，极易混用。
+
+| 出处 | 0 | 1 |
+|---|---|---|
+| 手机 `AudioParameter` 里的 `Codec`（`paraValue`） | **AAC** | PCM |
+| 车机 `OPTIONS` 头里的 `Codec`（`compressedFlag`） | PCM | **压缩/AAC** |
+
+手机实测下发的是 `Codec=0`，按它那套就是 **AAC**。早先这里硬编码成 PCM，一直往手机发裸 PCM，
+手机按 AAC 去解——解出来是噪声，所以对方始终听不到。现在统一走 `MicParameters.parse()` 按
+`paraValue` 解析，`OPTIONS` 头再按 `compressedFlag` 输出；`sendMicAudio` 分 AAC / PCM 两条路径，
+AAC 一帧一包、RTP 时间戳按 1024 采样推进。
+
+**一处会静默吞掉声音的前置检查。** `ReceiverSession.sendMicAudio` 开头要求「媒体麦克风的 TCP 连接
+必须存在」才继续，可通话走的是虚拟 Modem 的 UDP，那条连接压根没有，于是每次都在这里 `return`，
+采集到的声音一块都没发出去。现在通话上行在推流时跳过这个检查。
+
+### 已验证范围
+
+- **无线连接（rk3399 / 安卓 7.1.2）**：下行能在车机扬声器出声，上行对方能听到，双向都实测通过。
+- **有线连接**：三层代码共享（`VirtualModemSession`、`ReceiverConfig.dmsdpConfig()`、
+  `ReceiverSession.sendMicAudio` 都是同一份），AAC 修正自动生效；`SendDatagramTo` 在用户态协议栈
+  （`UsbSocketRunner`）里也实现了。
+
 ## 0.3.5-android4（2026-12-04）
 
 ### 修微信语音期间同一份声音被两个播放器各放一遍

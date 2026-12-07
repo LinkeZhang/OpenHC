@@ -18,6 +18,8 @@ import io.github.gcbond.openhc.startup.BootStart
 import io.github.gcbond.openhc.OpenHcApp
 import io.github.gcbond.openhc.IdentityLoader
 import io.github.gcbond.openhc.audio.AudioOutput
+import io.github.gcbond.openhc.audio.MicInput
+import io.github.gcbond.openhc.audio.MicPermission
 import io.github.gcbond.openhc.connection.BluetoothAddressPolicy
 import io.github.gcbond.openhc.connection.CarHome
 import io.github.gcbond.openhc.connection.BluetoothSource
@@ -549,6 +551,7 @@ class WirelessController(
         )
         val clarity = ClarityPreferences(app).clarity
         val audio = AudioPreferences(app).toSettings()
+        val mic = AudioPreferences(app).micSettings(MicPermission.granted(app))
         val beacon = if (kind == Kind.RECONNECT) null else beaconPlan(kind, adapter)
         if (kind == Kind.AUTO && beacon == null) {
             return blocked(kind, WirelessNotice.StartFailed("发不了 BLE 广播"), AutoHold.ADVERTISING_UNSUPPORTED)
@@ -564,6 +567,7 @@ class WirelessController(
                 mediaKeyInput = MediaKeyPreferences(app).enabled,
                 timeouts = WirelessNetworkPlan.timeouts(),
                 audio = audio,
+                mic = mic,
             )
         } catch (e: IllegalArgumentException) {
             return blocked(kind, WirelessNotice.StartFailed("配置不合法：${e.message}"), AutoHold.START_FAILED)
@@ -1061,7 +1065,11 @@ class WirelessController(
             wireless = true,
             mediaFocusChanged = { held -> MediaKeys.mediaFocus(keys, held) },
         ) { change -> runner.submit { bridge.sendAudioFocus(change) } }
-        val session: WirelessReceiverSession = WirelessReceiverSession(config, sink, audio)
+
+        /** 车机麦克风入口：采到的声音投到协议线程上送给手机；收尾时在执行器停下之后关。 */
+        val mic: MicInput = MicInput(app, AUDIO_ID_BASE + id)
+        val session: WirelessReceiverSession = WirelessReceiverSession(config, sink, audio, mic)
+
         private val results = RunnerResults()
         val executor = WirelessPlatformExecutor(
             openRfcomm = { name, uuid, events -> RfcommServer(adapter, name, uuid, events, "OpenHC-Rfcomm-$id") },
@@ -1097,6 +1105,14 @@ class WirelessController(
             { event -> onProtocolEvent(this, event) },
             SocketRunner.Options(threadName = "OpenHC-Wireless-$id", log = { AppLog.i(TAG, "[$id] 执行器：$it") }),
         )
+        init {
+            mic.attach { bytes, done ->
+                runner.submit { now ->
+                    done()
+                    bridge.sendMicAudio(bytes, 0, bytes.size, now)
+                }
+            }
+        }
         val causes = WirelessEndTracker()
         var touchNegotiated = false
         var keyNegotiated = false
@@ -1307,6 +1323,7 @@ class WirelessController(
         current.runner.close()
         // 2. 声音、解码器：执行器已经停了，不会再有回调。
         current.audio.close()
+        current.mic.close()
         current.sink.target = null
         current.videoDecoder?.close()
         current.videoDecoder = null

@@ -78,8 +78,19 @@ android {
         // 关掉正在等广播的 AUTO 会立刻收手。旧布尔键 connect_on_bluetooth 保留做迁移（开→车机客户端，关→关闭）。
         // 首页「快速回连」默认改成开。另修：GM-W（5.1 / API 22）点快速回连闪退（getAchievableFrameRatesFor 是
         // API 23 才有，抛 NoSuchMethodError 把连接线程带崩）。
-        versionCode = 321
-        versionName = "0.3.6-android4"
+        // 0.3.7（322）：打通 HiCar 虚拟 Modem 的车机侧通话音频。手机判定「车机能不能接通话音频」只看
+        // 服务声明里有没有 256（virmodemmic1）和 512（virmodemspeaker1），两个都有它才把通话声音从
+        // 手机本体挪到车机。车机侧补齐了三块：服务声明、虚拟 Modem 的双方向数据会话（523 应答 errorCode
+        // 必须 100000）、以及音频编解码链路。
+        //   下行（手机 → 车机）：UDP 每包是 `AB ‖ BE16 长度 ‖ IV16 ‖ AES-128-CTR 密文`，解开是 RTP +
+        //     12 字节载荷头 + AAC-LC，复用 AudioDepacketizer 拆包，标 route=CALL 走通话音轨播放。
+        //   上行（车机 → 手机）：OPTIONS 里 Codec 头写 compressedFlag（1=压缩），手机回的
+        //     `AudioParameter: ...;Codec=0` 用的是另一套编号（paraValue：0=AAC、1=PCM），
+        //     按 paraValue 解析才知道要发 AAC——早先当成 PCM 发裸数据，手机按 AAC 解，对方一直听不到。
+        //   上行端口：车机的 UDP 是 bind 出来的监听口，手机不会先发包，所以回完 SETUP 的 200 就得开始送，
+        //     目标地址取手机 SETUP 里 client_port 给的那个口，逐包指定。
+        versionCode = 322
+        versionName = "0.3.7-android4"
         // 方法数超过 64K，安卓 4.x 要用 MultiDex 分包（5.0 起系统自带）。
         multiDexEnabled = true
     }
