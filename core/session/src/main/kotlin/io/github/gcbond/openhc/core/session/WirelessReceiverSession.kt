@@ -159,6 +159,18 @@ class WirelessReceiverSession internal constructor(
     private var controlChannel: Int? = null
 
     /**
+     * 这次回连一开始用的、调用方记住的通道号（没记过为 null）。
+     *
+     * 它和 [controlChannel] 不同：扫到第几个通道时 [controlChannel] 都会跟着变，而这个只在开局记一次。
+     * 只有当「记住的号」被证明不对时才发 [WirelessEvent.RememberedChannelStale] 让调用方清掉；逐通道扫描时
+     * 现试出来的号本来就没记住，不能误报。
+     */
+    private var rememberedChannel: Int? = null
+
+    /** 记住的通道号已经报过失效（只报一次，别在后续每个通道失败时重复发）。 */
+    private var rememberedChannelReportedStale = false
+
+    /**
      * 按通道号直连并且握手成功时回调，参数是手机地址和这个通道号。
      * 调用方可以把它记下来，下次回连直接连这个通道，省掉逐个试的时间。
      */
@@ -256,6 +268,8 @@ class WirelessReceiverSession internal constructor(
         }
         return session(nowMillis) { out ->
             controlChannel = first
+            // 记下开局用的那个号：后面它被证明不对时要发 RememberedChannelStale 让调用方清掉。
+            this.rememberedChannel = first
             val ep = newEndpoint(WirelessChannel.BLUETOOTH_CONTROL, listener = false)
             control = ep
             out.add(
@@ -655,6 +669,14 @@ class WirelessReceiverSession internal constructor(
             (reason?.let { "$it；" } ?: "") + "改按通道号 $ch 直连（已试过 ${triedChannels.joinToString("、")}）",
             out,
         )
+        // 当前这条正是调用方记住的那个号却没走通：这个号已经不对了（手机端 App 重启过、通道号被别的服务占了，
+        // 或者干脆撞上了 PBAP/MAP 这类系统服务通道）。通知调用方忘掉它，否则下次回连还会先在这个号上白撞一次，
+        // 撞上系统服务通道时手机上还得再弹一次授权框。逐通道扫描现试出来的号不在这里报。
+        val stale = controlChannel
+        if (stale != null && stale == rememberedChannel && !rememberedChannelReportedStale) {
+            rememberedChannelReportedStale = true
+            out.add(WirelessEvent.RememberedChannelStale(target.address, stale))
+        }
         redial(target, ch, secure = true, out)
         return true
     }

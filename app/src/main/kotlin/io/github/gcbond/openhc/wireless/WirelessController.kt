@@ -1219,6 +1219,11 @@ class WirelessController(
                     current.phoneAddress = event.address
                     current.beacon?.stop("手机经蓝牙连上了")
                 }
+                is WirelessEvent.RememberedChannelStale -> {
+                    // 手机端 App 重启过、通道号变了，或者撞上的是系统服务通道：忘掉，等这次连上后重新记。
+                    AppLog.i(TAG, "[${current.id}] 记住的通道 ${event.channel} 已失效，忘掉它")
+                    AppSettings(app).forgetControlChannel(event.address)
+                }
                 is WirelessEvent.Ended -> current.beacon?.stop("连接结束")
                 else -> Unit
             }

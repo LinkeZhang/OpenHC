@@ -35,6 +35,14 @@ class AppSettings(context: Context) {
         prefs.edit { putInt(channelKey(phoneAddress), channel) }
     }
 
+    /**
+     * 忘掉这台手机记住的控制通道号。按号连不上、或者连上了没走通握手就被手机关掉（撞上 PBAP/MAP 这类
+     * 系统服务通道）时调用，免得下次回连又先在那个错号上白撞一次、多弹一次授权框。
+     */
+    fun forgetControlChannel(phoneAddress: String) {
+        prefs.edit { remove(channelKey(phoneAddress)) }
+    }
+
     /** 用户手填的车机蓝牙地址（原样保存，用的时候再校验）；没填为 null。 */
     var manualBluetoothAddress: String?
         get() = prefs.getString(KEY_MANUAL_BT, null)?.takeIf { it.isNotBlank() }

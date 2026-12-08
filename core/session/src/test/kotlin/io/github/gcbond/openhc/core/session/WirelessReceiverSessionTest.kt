@@ -892,6 +892,7 @@ class WirelessReceiverSessionTest {
         assertEquals(
             listOf(
                 "rfcomm-close BLUETOOTH_CONTROL", "diag",
+                "event RememberedChannelStale(通道 6 已失效)",
                 "rfcomm-connect BLUETOOTH_CONTROL $controlUuid 通道 30 加密",
             ),
             d.btClosed(WirelessChannel.BLUETOOTH_CONTROL),
@@ -908,11 +909,50 @@ class WirelessReceiverSessionTest {
         assertEquals(
             listOf(
                 "rfcomm-close BLUETOOTH_CONTROL", "diag",
+                "event RememberedChannelStale(通道 6 已失效)",
                 "rfcomm-connect BLUETOOTH_CONTROL $controlUuid 通道 30 加密",
             ),
             d.btConnectError(WirelessChannel.BLUETOOTH_CONTROL),
         )
         assertTrue(d.outputs.none { it is WirelessEvent.Ended })
+    }
+
+    @Test
+    fun rememberedChannelForgottenWhenClosedAfterConnect() {
+        // 按「记住的通道号」回连：连上了但没走通握手就被手机关掉（撞上 PBAP/MAP 这类系统服务通道，
+        // 用户在手机上点了「不允许」）。这个号已经不对了，要通知调用方忘掉它，否则下次回连还先在这个号上白撞。
+        val d = Driver()
+        d.startReconnect(channel = 6)
+        d.btConnected(WirelessChannel.BLUETOOTH_CONTROL)
+        d.btClosed(WirelessChannel.BLUETOOTH_CONTROL)
+        val stale = d.outputs.filterIsInstance<WirelessEvent.RememberedChannelStale>()
+        assertEquals(1, stale.size)
+        assertEquals(6, stale.single().channel)
+        assertEquals(WirelessSynthetic.PHONE_BLUETOOTH, stale.single().address)
+        // 照样接着扫描，不结束会话。
+        assertTrue(d.outputs.none { it is WirelessEvent.Ended })
+    }
+
+    @Test
+    fun rememberedChannelForgottenOnlyOnce() {
+        // 同一个记住的号，后面几个通道也失败时不重复报失效（只报一次）。
+        val d = Driver()
+        d.startReconnect(channel = 6)
+        d.btConnected(WirelessChannel.BLUETOOTH_CONTROL)
+        d.btClosed(WirelessChannel.BLUETOOTH_CONTROL)
+        d.btConnected(WirelessChannel.BLUETOOTH_CONTROL)
+        d.btConnectError(WirelessChannel.BLUETOOTH_CONTROL)
+        assertEquals(1, d.outputs.count { it is WirelessEvent.RememberedChannelStale })
+    }
+
+    @Test
+    fun scannedChannelIsNotReportedStale() {
+        // 没记住过通道号（按 SDP 连）时逐通道扫描：现试出来的号本来就没记住，不能误报成「记住的通道失效」。
+        val d = Driver()
+        d.startReconnect()
+        d.btConnected(WirelessChannel.BLUETOOTH_CONTROL)
+        d.btClosed(WirelessChannel.BLUETOOTH_CONTROL)
+        assertTrue(d.outputs.none { it is WirelessEvent.RememberedChannelStale })
     }
 
     @Test

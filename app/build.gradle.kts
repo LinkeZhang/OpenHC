@@ -89,8 +89,18 @@ android {
         //     按 paraValue 解析才知道要发 AAC——早先当成 PCM 发裸数据，手机按 AAC 解，对方一直听不到。
         //   上行端口：车机的 UDP 是 bind 出来的监听口，手机不会先发包，所以回完 SETUP 的 200 就得开始送，
         //     目标地址取手机 SETUP 里 client_port 给的那个口，逐包指定。
-        versionCode = 322
-        versionName = "0.3.7-android4"
+        // 0.3.8（323）：三处修正。
+        //   1) 通话中车机音量键不起作用：通话那一路按 USAGE_VOICE_COMMUNICATION 建音轨，系统把它算在
+        //      STREAM_VOICE_CALL 上；但我们没走通话模式（不调 setMode），车机以为在放媒体，音量键只调
+        //      STREAM_MUSIC。rk3399 实测：通话中按三次音量加，STREAM_MUSIC 1→3，STREAM_VOICE_CALL 一直是 1。
+        //      现在通话声音在响时前台窗口把音量键接住，改成调 STREAM_VOICE_CALL。
+        //   2) 语音助手回答声音偏小：低版本（安卓 7.x 及以下）原来退回 USAGE_ASSISTANCE_SONIFICATION，
+        //      被系统映射成 STREAM_SYSTEM（rk3399 是 5/15，而 STREAM_MUSIC 是 11/15）。改为退回 USAGE_MEDIA，
+        //      跟音乐同一个音量档；安卓 5.0 以下按 streamType 建音轨那条路径本来就走 STREAM_MUSIC，不受影响。
+        //   3) 快速回连记住的通道号连上后没走通握手就被手机关掉（撞上 PBAP/MAP 这类系统服务通道）时，
+        //      现在会发 RememberedChannelStale 让调用方清号，免得下次回连又先在那个错号上白撞一次。
+        versionCode = 323
+        versionName = "0.3.8-android4"
         // 方法数超过 64K，安卓 4.x 要用 MultiDex 分包（5.0 起系统自带）。
         multiDexEnabled = true
     }
