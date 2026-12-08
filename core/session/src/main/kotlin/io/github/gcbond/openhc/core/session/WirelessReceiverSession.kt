@@ -756,6 +756,15 @@ class WirelessReceiverSession internal constructor(
         val ep = control ?: return false
         triedChannels.add(ch)
         diag(SessionLayer.SESSION, "$why；改按通道号 $ch 直连（已试过 ${triedChannels.joinToString("、")}）", out)
+        // 当前这条正是「记住的通道号」却没走通：这个号已经不对了（手机端 App 重启过、通道号被别的服务占了，
+        // 或者干脆是撞上了系统服务通道）。通知调用方忘掉它——[retryChannelFallback] 只覆盖「连不上」那种，
+        // 「连上了又被关」走不到那里；不在这里清，下次回连还会先在这个号上白撞一次，撞上系统服务通道
+        // 还得再弹一次授权框。
+        val stale = controlChannel
+        if (startFromChannel && stale != null) {
+            startFromChannel = false
+            out.add(WirelessEvent.RememberedChannelStale(target.address, stale))
+        }
         close(ep, out)
         val next = newEndpoint(WirelessChannel.BLUETOOTH_CONTROL, listener = false)
         control = next
