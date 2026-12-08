@@ -549,7 +549,6 @@ class WirelessController(
         val clarity = ClarityPreferences(app).clarity
         val audio = AudioPreferences(app).toSettings()
         val mic = AudioPreferences(app).micSettings(MicPermission.granted(app))
-        val probeServices = AudioPreferences(app).probeServiceTypes
         val beacon = if (kind == Kind.RECONNECT) null else beaconPlan(kind, adapter)
         if (kind == Kind.AUTO && beacon == null) {
             return blocked(kind, WirelessNotice.StartFailed("发不了 BLE 广播"), AutoHold.ADVERTISING_UNSUPPORTED)
@@ -566,7 +565,6 @@ class WirelessController(
                 timeouts = WirelessNetworkPlan.timeouts(),
                 audio = audio,
                 mic = mic,
-                probeServiceTypes = probeServices,
             )
         } catch (e: IllegalArgumentException) {
             return blocked(kind, WirelessNotice.StartFailed("配置不合法：${e.message}"), AutoHold.START_FAILED)

@@ -195,7 +195,8 @@ player.close()                                            // 数据会话结束�
 ```
 
 - 解码和阻塞的 `AudioTrack.write` 在播放器自己的线程上。音轨用途按 `AudioUsage`：媒体 `USAGE_MEDIA`、导航
-  `USAGE_ASSISTANCE_NAVIGATION_GUIDANCE`、提示与语音 `USAGE_ASSISTANT`（安卓 8.0 以下 `USAGE_ASSISTANCE_SONIFICATION`）、
+  `USAGE_ASSISTANCE_NAVIGATION_GUIDANCE`、提示与语音 `USAGE_ASSISTANT`（安卓 8.0 以下退回 `USAGE_MEDIA`，
+  否则会落到 `STREAM_SYSTEM`，跟着系统音量档走、比音乐小一大截，见下）、
   通话 `USAGE_VOICE_COMMUNICATION` + `CONTENT_TYPE_SPEECH`（车机的回声消除拿这一路当参考）、铃声 `USAGE_NOTIFICATION_RINGTONE`，
   车机按它选音量档。播放器本身不申请焦点。
   安卓 8.0 起默认向系统要低延迟的输出路径（`AudioTuning.lowLatency`）。
@@ -207,6 +208,10 @@ player.close()                                            // 数据会话结束�
 - 延迟拆分在 `AudioLatency`：队列、解码、音轨已写未播（写入帧数 − 播放头）、硬件（播放头 − 由 `getTimestamp`
   推算的此刻正在输出的帧）；拿不到时间戳时硬件部分记为未知，不估。
 - 建 AudioTrack 后报一次 `Event.TrackReady`：系统最小缓冲、申请的和实际拿到的缓冲、容量、实际的性能模式。
+- 提示与语音在安卓 7.x 及以下**不能**用 `USAGE_ASSISTANCE_SONIFICATION`：系统把它映射成 `STREAM_SYSTEM`，跟着系统音量档走。
+  实测 rk3399（安卓 7.1.2）车机 `STREAM_SYSTEM` 是 5/15、`STREAM_MUSIC` 是 11/15，语音助手的声音比音乐小一大截；
+  `dumpsys media.audio_flinger` 里那一路的 Type 是 1（就是 `STREAM_SYSTEM`）。所以低版本退回 `USAGE_MEDIA`（内容类型仍是语音），
+  跟音乐同一个音量档。
 - 排队策略在纯逻辑的 `AudioJitterQueue`；`AacConfig` 生成解码器的 `csd-0`、解析 ADTS 头。纯逻辑部分都有 JVM 单元测试。
 
 ### 音频焦点

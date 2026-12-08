@@ -124,19 +124,27 @@ class DeviceMessageHandlerTest {
         }
     }
 
-    /**
-     * 服务声明探测：打开后把 104 掩码里我们没声明的类型号（1、3、5、6、9）都声明出去，
-     * 每个挂上扬声器同样的属性和能力。默认关时一个都不多声明。
-     */
     @Test
-    fun probeServicesAreDeclaredOnlyWhenEnabled() {
-        val off = DeviceMessageHandler(Synthetic.config(probeServiceTypes = false))
-        assertEquals(listOf("display1"), (off.run(hex("e80000003f")).events.single() as DmsdpEvent.ServicesRequested).answeredServiceIds)
-
-        val on = DeviceMessageHandler(Synthetic.config(probeServiceTypes = true))
-        val mask = "e8" + "0000033f"  // 手机实测的掩码：要 1、2、3、4、5、6、8、9
-        val answered = (on.run(hex(mask)).events.single() as DmsdpEvent.ServicesRequested).answeredServiceIds
-        assertEquals(listOf("display1", "probe1", "probe3", "probe5", "probe6", "probe9"), answered)
+    fun virtualModemServicesAreDeclaredAsType256And512() {
+        // 手机 104 实测掩码 0x33f（含 bit8=256、bit9=512）；手机侧只按这两个类型号认车机的通话音频通道。
+        val exchange = DeviceMessageHandler(Synthetic.config(virtualModem = DmsdpConfig.VirtualModem()))
+        val result = exchange.run(hex("e80000033f"))
+        assertEquals(
+            listOf("display1", "virmodemmic1", "virmodemspeaker1"),
+            (result.events.single() as DmsdpEvent.ServicesRequested).answeredServiceIds,
+        )
+        assertEquals(3, result.replies.size)
+        val mic = String(result.replies[1].copyOfRange(1, result.replies[1].size))
+        assertEquals(
+            "{\"deviceId\":\"${Synthetic.SELF_ID}\",\"deviceName\":\"测试车机 Ünï\",\"serviceType\":256," +
+                "\"serviceId\":\"virmodemmic1\",\"properties\":{\"2005\":\"\",\"2004\":\"\",\"2003\":\"\"},\"status\":{}}",
+            mic,
+        )
+        assertTrue(String(result.replies[2].copyOfRange(1, result.replies[2].size)).contains("\"serviceType\":512"))
+        // 只请求 256/512 的位也照样回；没配 virtualModem 时一位都不回。
+        assertEquals(2, exchange.run(hex("e800000300")).replies.size)
+        val plain = DeviceMessageHandler(Synthetic.config())
+        assertTrue(plain.run(hex("e800000300")).replies.isEmpty(), "默认不声明虚拟 Modem")
     }
 
     @Test

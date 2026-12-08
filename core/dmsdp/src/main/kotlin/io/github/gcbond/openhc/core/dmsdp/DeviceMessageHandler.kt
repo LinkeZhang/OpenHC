@@ -152,27 +152,27 @@ internal class DeviceMessageHandler(
                 },
             )
         }
+        // 虚拟 Modem 的通话音频通道：成对声明 256（上行麦克风）与 512（下行扬声器）。手机侧只按这两个类型号
+        // 判断车机能否接通话音频，缺了就把通话音频留在手机上（见 DmsdpConfig.SERVICE_TYPE_VIRMODEM_MIC）。
+        config.virtualModem?.let {
+            for ((type, id) in listOf(
+                DmsdpConfig.SERVICE_TYPE_VIRMODEM_MIC to DmsdpConfig.VIRMODEM_MIC_SERVICE_ID,
+                DmsdpConfig.SERVICE_TYPE_VIRMODEM_SPEAKER to DmsdpConfig.VIRMODEM_SPEAKER_SERVICE_ID,
+            )) {
+                list += DmsdpConfig.Service(
+                    serviceType = type,
+                    serviceId = id,
+                    // 与媒体麦克风/扬声器同样的三个空串属性；不挂 2102，通话编解码由手机侧虚拟 Modem 决定。
+                    properties = buildJsonObject {
+                        put("2005", "")
+                        put("2004", "")
+                        put("2003", "")
+                    },
+                )
+            }
+        }
         list += config.additionalServices
-        if (config.probeServiceTypes) list += probeServices()
         return list
-    }
-
-    /**
-     * 实验用：把 104 掩码里我们没声明的类型号都声明出去，每个都挂上与扬声器相同的属性和能力，
-     * 让手机把它们当成能收声音的服务。通话时看哪个类型号被触发（日志里会出现 `ServiceID: probeN`
-     * 的 `SET_PARAMETER`），就知道通话扬声器该用几号。见 [DmsdpConfig.probeServiceTypes]。
-     */
-    private fun probeServices(): List<DmsdpConfig.Service> = DmsdpConfig.PROBE_SERVICE_TYPES.map { type ->
-        DmsdpConfig.Service(
-            serviceType = type,
-            serviceId = "probe$type",
-            properties = buildJsonObject {
-                put("2005", "")
-                put("2004", "")
-                put("2003", "")
-                put("2102", speakerProfile())
-            },
-        )
     }
 
     fun serviceObject(service: DmsdpConfig.Service): JsonObject = buildJsonObject {

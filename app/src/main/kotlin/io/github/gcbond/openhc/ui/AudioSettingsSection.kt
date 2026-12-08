@@ -57,7 +57,6 @@ internal fun AudioSettingsSection() {
     var navigationStream by remember { mutableIntStateOf(prefs.navigationStream) }
     var mediaStream by remember { mutableIntStateOf(prefs.mediaStream) }
     var fallbacks by remember { mutableStateOf(prefs.pcmFallbacks().records.filter { it.useAac }) }
-    var probeServices by remember { mutableStateOf(prefs.probeServiceTypes) }
 
     SettingsGroup(stringResource(R.string.settings_audio)) {
         SwitchRow(
@@ -68,15 +67,6 @@ internal fun AudioSettingsSection() {
         ) {
             enabled = it
             prefs.enabled = it
-        }
-        SwitchRow(
-            title = stringResource(R.string.settings_audio_probe_services),
-            summary = stringResource(R.string.settings_audio_probe_services_summary),
-            checked = probeServices,
-            description = stringResource(R.string.settings_audio_probe_services_hint),
-        ) {
-            probeServices = it
-            prefs.probeServiceTypes = it
         }
         val delays = AudioPreferences.DELAY_CHOICES
         ChoiceRow(

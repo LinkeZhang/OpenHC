@@ -176,6 +176,24 @@ class WirelessReceiverSession internal constructor(
     /** 主动回连：最近一次请手机开认证子通道的时间。 */
     private var authRequestedAt = 0L
 
+    /**
+     * 正在按通道号扫描，而这条通道被手机拒了、关了或出错：不结束会话，接着试下一个通道。
+     *
+     * 为什么要有它：RFCOMM 通道号 1～30 全手机共享，手机的 PBAP（读通讯录）、MAP（读短信）、HFP（通话）
+     * 各占一个。车机扫描时必然会先撞上这些通道，手机会弹「是否允许访问短信和通话记录」。
+     * 用户点「不允许」时手机**直接关掉连接**；点「允许」也一样，连上的是 PBAP，OpenHC 的握手永远不成。
+     * 两种情况的结论都一样：这条通道不是 OpenHC 的，关掉接着试下一个就行，绝不能因此结束整轮扫描
+     * （P9 实测：以前一结束就再也连不上，只能取消配对重来）。
+     *
+     * 判据只认「这条通道上 OpenHC 的握手有没有走通」：[authRequestedAt] 非 0 表示握手已成、车机已经在
+     * 请手机开认证子通道，那之后再被关才是真的「手机不同意」，照旧结束。
+     * 手机已经暂时拒绝过（[awaitingPhone]）也照旧走原来的等待逻辑，不在这里抢着换通道。
+     */
+    private fun continueScanningAfterRejected(why: String, out: Out): Boolean {
+        if (reconnect == null || authSucceeded || awaitingPhone || authRequestedAt != 0L) return false
+        return retryByChannel(why, out)
+    }
+
     /** 等认证子通道监听开好的请求。 */
     private val pendingAuthRequests = ArrayList<BluetoothOutput.SocketRequest>()
 
@@ -443,8 +461,8 @@ class WirelessReceiverSession internal constructor(
                     // 连上了但没握手就被关：这个通道不对（手机端服务不在这个通道），接着试下一个。
                     // 实测 rk3399 + Mate 80：通道 26 连上 1 秒后被手机主动关闭，必须继续往下扫，
                     // 否则一遇到「连上又被关」的通道就整个放弃，永远试不到真正那个。
-                    reconnect != null && !authSucceeded && !awaitingPhone &&
-                        retryByChannel("手机关了蓝牙控制通道（通道 $controlChannel 连上后没握手）", out) -> Unit
+                    // 扫描时撞上手机系统服务（PBAP/MAP/HFP）、用户点了「不允许」也是这种表现，同样继续。
+                    continueScanningAfterRejected("手机关了蓝牙控制通道（通道 $controlChannel 连上后没握手）", out) -> Unit
                     reconnect != null && !authSucceeded -> finish(
                         WirelessEndReason.ReconnectFailed(if (awaitingPhone) "手机上没确认（关了连接）" else "手机关了蓝牙控制通道"),
                         nowMillis, out,
@@ -512,6 +530,9 @@ class WirelessReceiverSession internal constructor(
                     retryChannelFallback(what, nowMillis, out) -> Unit
                     retrySecureControl(what, nowMillis, out) -> Unit
                     ep.state == State.OPENING && retryByChannel("$what：$message", out) -> Unit
+                    // 连上了却出错，多半是撞上手机系统服务通道（PBAP/MAP/HFP）：同样接着试下一个通道，
+                    // 不能因为「用户点了不允许」就让整轮扫描作废。
+                    continueScanningAfterRejected("$what：$message", out) -> Unit
                     else -> finish(WirelessEndReason.ReconnectFailed("$what：$message" + triedChannelsNote()), nowMillis, out)
                 }
             }

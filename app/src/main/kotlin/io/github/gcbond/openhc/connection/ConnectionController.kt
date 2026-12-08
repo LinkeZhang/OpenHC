@@ -364,7 +364,6 @@ class ConnectionController(context: Context) {
         val audio = AudioPreferences(app).toSettings()
         val micGranted = MicPermission.granted(app)
         val mic = AudioPreferences(app).micSettings(micGranted)
-        val probeServices = AudioPreferences(app).probeServiceTypes
         val config = try {
             ReceiverConfig(
                 identity = identity,
@@ -378,7 +377,6 @@ class ConnectionController(context: Context) {
                 mediaKeyInput = MediaKeyPreferences(app).enabled,
                 audio = audio,
                 mic = mic,
-                probeServiceTypes = probeServices,
             )
         } catch (e: IllegalArgumentException) {
             return block(Notice.StartFailed("配置不合法：${e.message}"))
@@ -398,7 +396,6 @@ class ConnectionController(context: Context) {
         )
         Log.i(TAG, "第 ${current.id} 次连接的清晰度：${clarity.key}，声明码率 ${VideoClarity.describe(config.display.bitrate)}")
         Log.i(TAG, "第 ${current.id} 次连接的声音设置：${audio ?: "关（不声明扬声器）"}")
-        if (probeServices) Log.i(TAG, "第 ${current.id} 次连接：已打开服务声明探测（额外声明 1、3、5、6、9），用来查通话音频走哪个服务")
         Log.i(
             TAG,
             "第 ${current.id} 次连接的车机麦克风：" +

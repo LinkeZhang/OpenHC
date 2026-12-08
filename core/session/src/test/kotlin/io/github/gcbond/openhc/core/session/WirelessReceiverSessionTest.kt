@@ -82,6 +82,7 @@ class WirelessReceiverSessionTest {
                 is SessionAction.OpenUdp -> "udp ${c.localHost} -> ${c.remoteHost}:${c.remotePort}"
                 is SessionAction.BindUdp -> "bind-udp ${c.channel} ${c.localHost}:${c.localPort}"
                 is SessionAction.SendDatagram -> "datagram ${c.bytes.text()}"
+                is SessionAction.SendDatagramTo -> "datagram-to ${c.host}:${c.port} ${c.bytes.text()}"
                 is SessionEvent.Diagnostic -> "diag"
                 is SessionEvent -> "event $c"
             }
@@ -862,6 +863,32 @@ class WirelessReceiverSessionTest {
         d.btData(WirelessChannel.BLUETOOTH_CONTROL, "cmd4-no")
         d.btClosed(WirelessChannel.BLUETOOTH_CONTROL)
         assertEquals("手机上没确认（关了连接）", assertIs<WirelessEndReason.ReconnectFailed>(d.ended()).detail)
+    }
+
+    @Test
+    fun reconnectKeepsScanningWhenPhoneClosesSystemServiceChannel() {
+        // 扫描时先撞上手机的系统服务通道（PBAP 读通讯录、MAP 读短信、HFP 通话）：手机会弹授权框，
+        // 用户点「不允许」后手机直接关连接。这不是「手机不同意连 OpenHC」，只是这条通道不对，
+        // 必须接着试下一个通道，不能结束整轮扫描（P9 实测：以前一结束就再也连不上，只能取消配对重来）。
+        val d = Driver()
+        d.startReconnect()
+        d.btConnected(WirelessChannel.BLUETOOTH_CONTROL)
+        val out = d.btClosed(WirelessChannel.BLUETOOTH_CONTROL)
+        assertTrue(out.any { it.contains("rfcomm-connect") && it.contains("通道 30") }, out.toString())
+        assertTrue(d.outputs.none { it is WirelessEvent.Ended }, out.toString())
+    }
+
+    @Test
+    fun reconnectKeepsScanningWhenSystemServiceChannelErrors() {
+        // 撞上系统服务通道时手机也可能不关连接、而是让读写出错：同样接着试下一个通道。
+        val d = Driver()
+        d.startReconnect()
+        d.btConnectError(WirelessChannel.BLUETOOTH_CONTROL) // 不加密 → 加密
+        d.btConnectError(WirelessChannel.BLUETOOTH_CONTROL) // 加密 → 通道 30
+        d.btConnected(WirelessChannel.BLUETOOTH_CONTROL)
+        val out = d.btConnectError(WirelessChannel.BLUETOOTH_CONTROL)
+        assertTrue(out.any { it.contains("rfcomm-connect") && it.contains("通道 29") }, out.toString())
+        assertTrue(d.outputs.none { it is WirelessEvent.Ended }, out.toString())
     }
 
     @Test

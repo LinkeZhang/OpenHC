@@ -1,5 +1,50 @@
 # 更新记录
 
+## 0.3.7-android6（416）
+
+把 android4 分支 0.3.7-android4（322）打通的车机侧通话音频同步过来，另修语音助手音量档、快速回连扫描中途放弃。
+
+### 通话音频：车机能听能说（同步 android4 322）
+
+车机侧的虚拟 Modem 双向通路一直没打通：手机侧 `AudioAbstractExecutor.getModemService()` 只看车机有没有声明
+`virmodemmic1`（服务类型 256）和 `virmodemspeaker1`（512），缺了就直接放弃改走 HFP，日志是
+`change hfp to mobile mic service list is empty`。
+
+这一版补上整条链路：
+
+- `DmsdpConfig` 成对声明 256/512，`DeviceMessageHandler` 带 `virmodemmic1`/`virmodemspeaker1` 两个服务 ID；
+- 新增 `VirtualModemSession`（下行扬声器 + 上行麦克风）与 `VirtualModemMessages`（523 能力询问）；
+- 上行在 `onMicSetup` 回 200 后立刻开始送，不等手机先发包（UDP 是车机 bind 出来的监听口）；
+- `ReceiverSession.sendMicAudio` 不再要求媒体麦克风的 TCP 连接存在，之前它把这层检查当门，声音全被静默丢掉；
+- 上行 `Codec` 头改用 `compressedFlag` 编号（1=压缩/AAC、0=PCM）。这里有两套编号，`paraValue` 是
+  0=AAC、1=PCM，用错就是「包发出去了但对方听不到」；
+- `UsbSocketRunner` 补 `sendDatagramTo`（用户态协议栈 `stack.sendUdp`），有线路径同样能送麦克风。
+
+实测（rk3399，安卓 7.1.2）：无线双向通话正常，对方能听到车机麦克风、车机也能听到对方。
+
+### 修语音助手（小艺）比音乐小声（416）
+
+`AudioUsage.ASSISTANT` 在安卓 8.0 以下退回的是 `USAGE_ASSISTANCE_SONIFICATION`，系统把它映射成
+`STREAM_SYSTEM`。实测 rk3399 上 `STREAM_SYSTEM` 是 5/15、`STREAM_MUSIC` 是 11/15，
+`dumpsys media.audio_flinger` 里那一路的 Type 是 1（就是 `STREAM_SYSTEM`），所以手机把助手音量调得和音乐一样，
+车机上还是明显偏小。
+
+改成低版本退回 `USAGE_MEDIA`（内容类型仍是语音），跟音乐同一个音量档；手机端助手音量的设置直接生效。
+改完 `dumpsys media.audio_flinger` 里两路音轨都是 Type 3（`STREAM_MUSIC`）。
+
+### 快速回连：扫描撞上手机系统服务通道不再放弃
+
+RFCOMM 通道号 1～30 是手机全系统共享的，PBAP（读通讯录）、MAP（读短信）、HFP（通话）各占一个。车机按通道号
+扫描时必然先撞上这些通道，手机会弹「是否允许访问短信和通话记录」，用户点「不允许」时手机直接关连接。
+以前这种情况会结束整轮扫描（P9 实测：一结束就再也连不上，只能取消配对重来）。
+
+新增 `continueScanningAfterRejected`：只要这条通道上 OpenHC 的握手还没走通（`authRequestedAt` 为 0）、
+手机也没在等确认，就换下一个通道继续试，不结束会话；真的握手成了之后才被关，才按「手机不同意」结束。
+
+### 清理
+
+去掉 408 加进来的 `probeServiceTypes` 调试开关整条链路（真因已定位，不再需要这个排查工具）。
+
 ## 0.3.5-android6（2026-12-04）
 
 从 GitHub 上最新的 0.3.4-android6（v406）递增。这一版把前面只在本地做过的 407～413 几项一起发出来。

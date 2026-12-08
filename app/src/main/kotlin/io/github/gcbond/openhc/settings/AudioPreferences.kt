@@ -83,14 +83,6 @@ class AudioPreferences(context: Context) {
         get() = prefs.getBoolean(KEY_MIC_ASKED, false)
         set(value) = prefs.edit { putBoolean(KEY_MIC_ASKED, value) }
 
-    /**
-     * 调试：把服务声明里还空着的类型号（1、3、5、6、9）都声明出去，用来查手机为通话音频触发哪一个。
-     * 默认关；打开后下次连接生效，通话时看日志里有没有 `ServiceID: probeN` 的 SET_PARAMETER。
-     */
-    var probeServiceTypes: Boolean
-        get() = prefs.getBoolean(KEY_PROBE_SERVICES, false)
-        set(value) = prefs.edit { putBoolean(KEY_PROBE_SERVICES, value) }
-
     /** 下一次连接的麦克风设置：关掉或没有录音权限时为 null（不声明麦克风，手机用自己的）。 */
     fun micSettings(permissionGranted: Boolean): MicSettings? =
         if (micEnabled && permissionGranted) MicSettings(if (micDeclareProfile) MicProfile.PCM_16K_MONO else null) else null
@@ -164,7 +156,6 @@ class AudioPreferences(context: Context) {
         private const val KEY_MIC_ENABLED = "mic_enabled"
         private const val KEY_MIC_PROFILE = "debug_mic_profile"
         private const val KEY_MIC_ASKED = "mic_permission_asked"
-        private const val KEY_PROBE_SERVICES = "debug_probe_services"
         private const val KEY_PCM_BOOK = "pcm_fallback_v1"
         private const val VALUE_PCM = "pcm"
         private const val VALUE_AAC = "aac"
