@@ -94,8 +94,12 @@ android {
         // + 上行 Codec 按 paraValue 走 AAC。同时删掉 408 加的「服务声明探测」开关——那只是查 256/512 的
         // 排查工具，真因已找到，留着反而多声明几个类型号。
         // 无线侧在 rk3399（安卓 7.1.2）实测双向通过；有线侧三层代码共享，用户态协议栈也实现了 SendDatagramTo。
-        versionCode = 416
-        versionName = "0.3.7-android6"
+        // 417（0.3.8）：快速回连的通道号记忆补一个漏：retryChannelFallback 只在「按记住的通道号连不上」时清号，
+        // 而「连上了又被手机立刻关掉」（撞上 PBAP/MAP 这类系统服务通道、用户点了「不允许」）或「连上后握手超时」
+        // 走的是逐通道扫描，并不清号。结果每次回连都先在那个错号上白撞一次，撞上系统服务通道时手机上还要再弹一次
+        // 授权框。现在 retryByChannel 放弃当前通道时，若它正是记住的那个，就发 RememberedChannelStale 让调用方清掉。
+        versionCode = 417
+        versionName = "0.3.8-android6"
     }
 
     sourceSets {
