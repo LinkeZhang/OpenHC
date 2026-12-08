@@ -145,11 +145,54 @@ class MainActivity : ComponentActivity() {
      * 界面没处理的方向盘、媒体键交给 [io.github.gcbond.openhc.input.MediaKeys]：有能发键的连接时转给手机并吃掉，
      * 系统就不再把它派给别的媒体应用；没有连接时照常交给系统。
      */
-    override fun onKeyDown(keyCode: Int, event: android.view.KeyEvent): Boolean =
-        io.github.gcbond.openhc.input.MediaKeys.onWindowKey(event) || super.onKeyDown(keyCode, event)
+    override fun onKeyDown(keyCode: Int, event: android.view.KeyEvent): Boolean {
+        if (handleVolumeKey(event)) return true
+        return io.github.gcbond.openhc.input.MediaKeys.onWindowKey(event) || super.onKeyDown(keyCode, event)
+    }
 
-    override fun onKeyUp(keyCode: Int, event: android.view.KeyEvent): Boolean =
-        io.github.gcbond.openhc.input.MediaKeys.onWindowKey(event) || super.onKeyUp(keyCode, event)
+    override fun onKeyUp(keyCode: Int, event: android.view.KeyEvent): Boolean {
+        // 音量键按下时已经调过（见 handleVolumeKey），抬起也吃掉，免得系统再调一次。
+        if (io.github.gcbond.openhc.platform.media.CallVolumeKeys.isVolumeKey(keyCode) &&
+            io.github.gcbond.openhc.platform.media.CallVolumeGate.active()
+        ) {
+            return true
+        }
+        return io.github.gcbond.openhc.input.MediaKeys.onWindowKey(event) || super.onKeyUp(keyCode, event)
+    }
+
+    /**
+     * 通话声音在响时，车机音量键改成调通话音量。
+     *
+     * 为什么要在界面里接住：通话那一路的音轨在 `STREAM_VOICE_CALL` 上，而我们没走通话模式，车机的音量键
+     * 只调 `STREAM_MUSIC`，通话中按音量键完全没反应（rk3399 实测）。车机音量键是物理按键，只会派给前台窗口，
+     * 所以只能在前台窗口这一层拦。
+     *
+     * 只在按下（且不是自动重复）时调一次，抬起直接吃掉；不接住时返回 false，交还系统照常调媒体音量。
+     */
+    private fun handleVolumeKey(event: android.view.KeyEvent): Boolean {
+        if (!io.github.gcbond.openhc.platform.media.CallVolumeKeys.isVolumeKey(event.keyCode)) return false
+        if (event.action != android.view.KeyEvent.ACTION_DOWN || event.repeatCount > 0) return false
+        val adjust = io.github.gcbond.openhc.platform.media.CallVolumeKeys.adjust(
+            inCall = io.github.gcbond.openhc.platform.media.CallVolumeGate.active(),
+            keyCode = event.keyCode,
+        ) ?: return false
+        val manager = getSystemService(android.content.Context.AUDIO_SERVICE) as? android.media.AudioManager
+            ?: return false
+        return try {
+            manager.adjustStreamVolume(
+                android.media.AudioManager.STREAM_VOICE_CALL,
+                adjust,
+                android.media.AudioManager.FLAG_SHOW_UI,
+            )
+            Log.i(TAG, "通话中按音量键：调到通话音量 ${if (adjust > 0) "加" else "减"}，现在 " +
+                "${manager.getStreamVolume(android.media.AudioManager.STREAM_VOICE_CALL)}/" +
+                "${manager.getStreamMaxVolume(android.media.AudioManager.STREAM_VOICE_CALL)}")
+            true
+        } catch (e: RuntimeException) {
+            Log.w(TAG, "通话中按音量键没调成（${e.javaClass.simpleName}：${e.message}），交还系统")
+            false
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)

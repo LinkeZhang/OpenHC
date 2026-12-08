@@ -22,6 +22,7 @@ import io.github.gcbond.openhc.platform.media.AudioFocusPolicy
 import io.github.gcbond.openhc.platform.media.AudioPlayer
 import io.github.gcbond.openhc.platform.media.AudioTuning
 import io.github.gcbond.openhc.platform.media.AudioUsage
+import io.github.gcbond.openhc.platform.media.CallVolumeGate
 import io.github.gcbond.openhc.settings.AudioPreferences
 import java.io.Closeable
 import java.util.EnumMap
@@ -151,6 +152,8 @@ internal class AudioOutput(
         fun sound(on: Boolean) {
             if (on == sounding || (on && finished)) return
             sounding = on
+            // 通话那一路在响时，车机音量键要改成调通话音量（见 [CallVolumeGate]）。跟焦点无关，先报。
+            if (usage == AudioUsage.CALL) CallVolumeGate.setCallTrack(this@AudioOutput, on)
             val controller = focusController() ?: return
             if (on) controller.soundStarted(usage) else controller.soundStopped(usage)
         }
@@ -177,7 +180,11 @@ internal class AudioOutput(
                     PhoneCallPhase.ACTIVE -> AudioFocusPolicy.CallPhase.ACTIVE
                     null -> null
                 }
-                if (phase != null) focusController()?.callStateChanged(phase)
+                if (phase != null) {
+                    // 手机报来电 / 通话中：车机音量键改成调通话音量（见 [CallVolumeGate]）。
+                    CallVolumeGate.setCallPhase(this, phase != AudioFocusPolicy.CallPhase.IDLE)
+                    focusController()?.callStateChanged(phase)
+                }
             }
             is AudioEvent.PhoneVoiceState -> focusController()?.assistantStateChanged(event.active, voiceIsSeparate())
             is AudioEvent.StreamRouted ->
@@ -290,6 +297,8 @@ internal class AudioOutput(
             streams.values.toList().also { streams.clear() }
         }
         for (stream in all) stream.finish()
+        // 连接收尾：把「在通话」的标记撤掉，音量键交还系统。
+        CallVolumeGate.clear(this)
         // 各路的「停止出声」已经投给焦点控制；它在这些之后放掉全部焦点、停线程。
         synchronized(lock) { focus.also { focus = null } }?.close()
         synchronized(lock) { capture }?.close()

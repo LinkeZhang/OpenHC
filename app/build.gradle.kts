@@ -98,7 +98,12 @@ android {
         // 而「连上了又被手机立刻关掉」（撞上 PBAP/MAP 这类系统服务通道、用户点了「不允许」）或「连上后握手超时」
         // 走的是逐通道扫描，并不清号。结果每次回连都先在那个错号上白撞一次，撞上系统服务通道时手机上还要再弹一次
         // 授权框。现在 retryByChannel 放弃当前通道时，若它正是记住的那个，就发 RememberedChannelStale 让调用方清掉。
-        versionCode = 417
+        // 418（0.3.8）：车机音量键在通话中没反应。通话那一路按 USAGE_VOICE_COMMUNICATION 建音轨，系统把它算在
+        // STREAM_VOICE_CALL 上；但我们没走通话模式（不调 setMode），车机以为在放媒体，音量键只调 STREAM_MUSIC。
+        // rk3399 实测：通话中按三次音量加，STREAM_MUSIC 1→3，STREAM_VOICE_CALL 一直是 1，通话声音大小动不了。
+        // 现在通话声音在响时（手机报来电/通话中，或通话那一路的音轨在响），前台窗口把音量键接住，
+        // 改成调 STREAM_VOICE_CALL；其余情况照旧交还系统调媒体音量。417 的包没正式发布（已撤回），内容也变了，故递增到 418。
+        versionCode = 418
         versionName = "0.3.8-android6"
     }
 
