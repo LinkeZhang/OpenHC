@@ -106,6 +106,11 @@ internal class NcmUsbLink private constructor(
                     lastError = "接口抢回来了，但数据口切不回备用 $dataAlternateSetting"
                     return false
                 }
+                val readBack = getInterfaceCompat(connection, dataInterface.id)
+                if (readBack >= 0 && readBack != dataAlternateSetting) {
+                    lastError = "接口抢回来了，但数据口备用设置没生效：设成 $dataAlternateSetting，读回 $readBack"
+                    return false
+                }
                 // 端点 HALT 也要清：抢接口时如果对方正在传输，端点会被置成 HALT，
                 // 之后每次 bulkTransfer 都立刻返回 -1（0ms），光把接口 claim 回来是不够的。
                 // 实测（2026-12-02 日志）reclaim 成功但读仍是 0ms -1，就是这个原因。
@@ -113,6 +118,12 @@ internal class NcmUsbLink private constructor(
                 val outCleared = clearHaltCompat(connection, bulkOut.address)
                 if (!inCleared || !outCleared) {
                     lastError = "接口抢回来了，但端点 HALT 清不掉（IN $inCleared，OUT $outCleared）"
+                    return false
+                }
+                // 抢回来也要真读一次验证：claim 返回 true 不代表接口真归我们（安卓 4.4 车机实测），
+                // 早先这里只要 claim 成功就报「已重新抢回来」，日志漂亮但读还是 0ms -1。
+                probeReadable(connection, bulkIn)?.let { why ->
+                    lastError = "接口抢回来了但数据口仍不可用：$why"
                     return false
                 }
                 lastError = "接口曾被别的进程抢走，已重新抢占并清掉端点 HALT"
@@ -178,6 +189,19 @@ internal class NcmUsbLink private constructor(
         private const val NOTIFICATION_TIMEOUT_MS = 300
         private const val DEFAULT_ZLP_PACKET_SIZE = 512
 
+        /** 等接口稳定的采样：连续 [STABLE_SAMPLES] 次指纹不变才算稳，最多等 [STABLE_MAX_WAIT_MS]。 */
+        private const val STABLE_SAMPLES = 2
+        private const val STABLE_SAMPLE_GAP_MS = 300L
+        private const val STABLE_MAX_WAIT_MS = 3_000L
+
+        /** 抢接口失败时的重试次数与间隔。手机重新枚举期间抢不到是常态，隔一会儿就能抢到。 */
+        private const val CLAIM_ATTEMPTS = 3
+        private const val CLAIM_RETRY_DELAY_MS = 400L
+
+        /** 探测数据端点：读不到数据但耗满超时算正常；立刻失败就是接口没抢到。 */
+        private const val PROBE_READ_SIZE = 512
+        private const val PROBE_TIMEOUT_MS = 200
+
         /**
          * 把接口切到指定备用设置。
          *
@@ -208,14 +232,142 @@ internal class NcmUsbLink private constructor(
         }
 
 
+        /** USB 标准请求 GET_INTERFACE：bmRequestType 0x81（标准、接口、入）、bRequest 0x0A，返回当前备用设置号。 */
+        private const val GET_INTERFACE_REQUEST_TYPE = 0x81
+        private const val GET_INTERFACE_REQUEST = 0x0A
+
         /**
-         * 打开切成 USB 网卡的手机：强占控制口和数据口 → 读 NTB 参数 → 数据口切到备用 0（NCM 功能复位）→
-         * 需要时压低手机的 NTB 上限 → 切到带端点的备用设置 → 读掉一条连接通知。
-         * 任何一步失败都关掉连接并抛 [IOException]，消息说明是哪一步。
+         * 读回接口当前的备用设置号（标准请求 GET_INTERFACE）。读不到返回 -1。
+         *
+         * 安卓没有公开 API（`UsbInterface.getAlternateSetting` 读的是描述符，不是设备状态），只能走控制传输。
+         */
+        private fun getInterfaceCompat(connection: UsbDeviceConnection, interfaceId: Int): Int = try {
+            val buffer = ByteArray(1)
+            val n = connection.controlTransfer(
+                GET_INTERFACE_REQUEST_TYPE, GET_INTERFACE_REQUEST, 0, interfaceId,
+                buffer, 1, CONTROL_TIMEOUT_MS,
+            )
+            if (n >= 1) buffer[0].toInt() and 0xFF else -1
+        } catch (e: RuntimeException) {
+            -1
+        }
+
+        /**
+         * 探一次数据口能不能真读到东西，用来验证接口是不是真归我们。
+         *
+         * 判据只看**耗时**：`bulkTransfer` 失败（-1）只用了不到超时的一半时间就是硬错误（接口不在我们手里、
+         * 端点 HALT、设备不响应）；耗满超时说明端点可用、只是手机暂时没发数据，这是正常的。
+         * 万一真读到数据（这个阶段手机还没开始发包，概率极低），直接丢掉并记一笔——会话还没开始，不影响协议。
+         *
+         * @return null 表示可用；否则是失败原因。
+         */
+        private fun probeReadable(connection: UsbDeviceConnection, endpoint: UsbEndpoint): String? {
+            val startedAt = SystemClock.elapsedRealtime()
+            val n = try {
+                connection.bulkTransfer(endpoint, ByteArray(PROBE_READ_SIZE), PROBE_READ_SIZE, PROBE_TIMEOUT_MS)
+            } catch (e: RuntimeException) {
+                return "探测读数据口抛异常：${e.javaClass.simpleName}: ${e.message}"
+            }
+            val elapsed = SystemClock.elapsedRealtime() - startedAt
+            if (n >= 0) return null
+            return if (elapsed >= PROBE_TIMEOUT_MS / 2) {
+                null
+            } else {
+                "探测读数据口立刻失败（返回 $n，只用了 ${elapsed}ms），接口没真抢到"
+            }
+        }
+
+        /**
+         * 打开切成 USB 网卡的手机：先等接口枚举稳 → 强占控制口和数据口并校验确实抢到 →
+         * 读 NTB 参数 → 数据口切到备用 0（NCM 功能复位）→ 需要时压低手机的 NTB 上限 →
+         * 切到带端点的备用设置 → 清端点 HALT → 探测一次数据端点能不能读 → 读掉一条连接通知。
+         * 任何一步失败都关掉连接，等一下重试；几次都不成才抛 [IOException]，消息说明是哪一步。
+         *
+         * 为什么要等接口稳定：手机切模式后 USB 描述符会在几百毫秒到几秒内反复变（重新枚举），
+         * 抢得太早会抢到半成品接口。实测（安卓 4.4 车机）app 报「网卡就绪」时接口还没交给 usbfs。
+         *
+         * 为什么 claim 成功还要校验：安卓 4.4 车机上实测 `claimInterface(…, true)` 返回 true，
+         * 但接口其实还被内核驱动（`cdc_ncm` / `usb-storage`）持着，之后每一次 `bulkTransfer` 都立刻返回 -1
+         * （0ms，不是超时），日志上就是「USB 读返回 -1，只用了 0ms」连刷。所以抢完必须用真实传输验证。
          *
          * @param log 记录过程的回调（不含设备标识）。
          */
         fun open(usbManager: UsbManager, device: UsbDevice, sdkInt: Int, log: (String) -> Unit): NcmUsbLink {
+            var current = waitUntilStable(usbManager, device, log)
+                ?: throw IOException("等接口稳定时手机不见了（已拔出或重新枚举）")
+            var lastFailure: String? = null
+            for (attempt in 1..CLAIM_ATTEMPTS) {
+                try {
+                    return openOnce(usbManager, current, sdkInt, log)
+                } catch (e: IOException) {
+                    lastFailure = e.message ?: "打开 USB 网卡失败"
+                    if (attempt >= CLAIM_ATTEMPTS) break
+                    log("打开 USB 网卡第 $attempt 次没成功（$lastFailure），${CLAIM_RETRY_DELAY_MS}ms 后重试")
+                    SystemClock.sleep(CLAIM_RETRY_DELAY_MS)
+                    current = waitUntilStable(usbManager, current, log)
+                        ?: throw IOException("等接口稳定时手机不见了（已拔出或重新枚举）")
+                }
+            }
+            throw IOException(lastFailure ?: "打开 USB 网卡失败")
+        }
+
+        /**
+         * 等手机的 USB 描述符稳定下来：连续 [STABLE_SAMPLES] 次采样（间隔 [STABLE_SAMPLE_GAP_MS]）指纹不变才算稳。
+         * 手机不见了（拔掉或重新枚举后换了个设备名）时返回 null，调用方按「手机没了」处理。
+         *
+         * 等不到稳定也不硬失败：最多等 [STABLE_MAX_WAIT_MS]，超时就记一笔照常往下走，
+         * 反正后面 claim 之后还有真实传输校验，抢不到会重试。
+         */
+        private fun waitUntilStable(usbManager: UsbManager, device: UsbDevice, log: (String) -> Unit): UsbDevice? {
+            var current = device
+            var previous = signature(current)
+            var stable = 1
+            val deadline = SystemClock.elapsedRealtime() + STABLE_MAX_WAIT_MS
+            while (stable < STABLE_SAMPLES && SystemClock.elapsedRealtime() < deadline) {
+                SystemClock.sleep(STABLE_SAMPLE_GAP_MS)
+                val latest = refind(usbManager, current) ?: return null
+                val sig = signature(latest)
+                if (sig == previous) {
+                    stable++
+                } else {
+                    log("手机的 USB 接口还在变（正在重新枚举），继续等稳定")
+                    previous = sig
+                    stable = 1
+                }
+                current = latest
+            }
+            if (stable < STABLE_SAMPLES) log("等接口稳定超时（${STABLE_MAX_WAIT_MS}ms），照常尝试")
+            return current
+        }
+
+        /** 按设备名找；重新枚举换了设备名时退回「同厂商同产品号、现在处于 NCM 状态」的那台。 */
+        private fun refind(usbManager: UsbManager, device: UsbDevice): UsbDevice? = try {
+            val list = usbManager.deviceList.values.toList()
+            list.firstOrNull { it.deviceName == device.deviceName }
+                ?: list.firstOrNull {
+                    it.vendorId == device.vendorId &&
+                        it.productId == device.productId &&
+                        UsbDescriber.phoneMode(it) == PhoneUsbMode.NCM
+                }
+        } catch (e: RuntimeException) {
+            null
+        }
+
+        /** 描述符指纹：设备名、厂商/产品号、每个接口的 接口号/类/子类/备用设置/端点数。重新枚举或切模式时会变。 */
+        private fun signature(device: UsbDevice): String {
+            val d = UsbDescriber.describe(device)
+            val sb = StringBuilder(64)
+            sb.append(device.deviceName).append('|').append(d.vendorId).append(':').append(d.productId)
+            for (i in d.interfaces) {
+                sb.append('|').append(i.id).append('/').append(i.interfaceClass).append('/')
+                    .append(i.interfaceSubclass).append('#').append(i.alternateSetting)
+                    .append(':').append(i.endpoints.size)
+            }
+            return sb.toString()
+        }
+
+        /** 真正打开一次。失败时关掉连接并抛 [IOException]，由 [open] 决定要不要重试。 */
+        private fun openOnce(usbManager: UsbManager, device: UsbDevice, sdkInt: Int, log: (String) -> Unit): NcmUsbLink {
             val selection = NcmInterfaces.select(UsbDescriber.describe(device))
                 ?: throw IOException("没找到 NCM 控制口或带批量端点的数据口")
             val control = device.getInterface(selection.control.index)
@@ -234,6 +386,9 @@ internal class NcmUsbLink private constructor(
                 if (!connection.claimInterface(control, true) || !connection.claimInterface(dataActive, true)) {
                     throw IOException("抢占 NCM 接口失败")
                 }
+                // claim 返回 true 不等于真抢到了（安卓 4.4 车机实测：接口还被 cdc_ncm / usb-storage 持着，
+                // claim 照样返回 true，之后 bulkTransfer 全部 0ms -1）。用一次控制传输验证：能读到 NTB 参数说明
+                // 控制口确实归我们；读不到就在 open 阶段失败重试，而不是等数据面刷一堆 -1 才判死。
                 val parameters = readNtbParameters(connection, control.id, log)
                 // 备用设置号一律从描述符里拿（见 UsbDescriber.describe）：低版本没有 getAlternateSetting，
                 // 早先写死成 0，会把数据口切到没有端点的那个设置，之后读一直是 -1。
@@ -260,6 +415,14 @@ internal class NcmUsbLink private constructor(
                 if (!setInterfaceCompat(connection, dataActive, activeAlternate)) {
                     throw IOException("数据口切到备用 $activeAlternate 失败")
                 }
+                // 取证：SET_INTERFACE 在旧内核上可能只到了设备端、主机侧端点没激活，之后 bulkTransfer 一律立刻 -1。
+                // 用标准请求 GET_INTERFACE（bmRequestType 0x81、bRequest 0x0A）读回设备端记录的备用设置，
+                // 读回值对不上就说明这次切换没生效，直接当失败，别等探测。
+                val readBack = getInterfaceCompat(connection, dataActive.id)
+                if (readBack >= 0 && readBack != activeAlternate) {
+                    throw IOException("数据口备用设置没生效：设成 $activeAlternate，读回 $readBack")
+                }
+                log("数据口备用 $activeAlternate（读回 ${if (readBack < 0) "失败" else readBack.toString()}）")
                 // 端点可能是 HALT 状态进来的：上一个持有者（喵驾这类系统级应用）被我们踢开时，
                 // 如果它正在传输，端点就留在 HALT，之后每次 bulkTransfer 都立刻返回 -1（0ms，不是超时）。
                 // 实测日志里「读返回 -1，只用了 1ms」从第 1 次就是这个样子，所以 open 阶段必须清一次。
@@ -268,6 +431,9 @@ internal class NcmUsbLink private constructor(
                 if (!inCleared || !outCleared) {
                     log("端点 HALT 清不掉（IN $inCleared，OUT $outCleared），继续试")
                 }
+                // 最后一道校验：数据端点必须真能读。claim 成功 + HALT 清掉都不够，
+                // 接口还在内核驱动手里时这里会立刻失败，正好在 open 阶段就发现并重试。
+                probeReadable(connection, bulkIn)?.let { throw IOException(it) }
                 notification?.let {
                     // 手机切好后会在通知端点上报连接状态与速率；读掉一条，与实测通过的做法一致。读不到也不要紧。
                     connection.bulkTransfer(it, ByteArray(16), 16, NOTIFICATION_TIMEOUT_MS)
@@ -304,6 +470,9 @@ internal class NcmUsbLink private constructor(
                 CdcNcm.REQUEST_TYPE_IN, CdcNcm.GET_NTB_PARAMETERS, 0, controlId,
                 buffer, buffer.size, CONTROL_TIMEOUT_MS,
             )
+            // 控制传输直接失败：接口还在内核驱动手里（或者设备已经不响应）。这里必须当失败，
+            // 不能像解析失败那样退化成默认值——默认值能跑，但接口不是我们的，数据面一定读不到。
+            if (n < 0) throw IOException("控制口读不到 NTB 参数（返回 $n），接口可能还被内核驱动占着")
             val parameters = try {
                 NtbParameters.parse(buffer, maxOf(n, 0))
             } catch (e: MalformedMessageException) {
