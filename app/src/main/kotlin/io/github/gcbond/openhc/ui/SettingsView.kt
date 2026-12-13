@@ -469,6 +469,18 @@ internal class SettingsView(context: Context) : ScrollView(context) {
             rebuild()
         }
 
+        // 用外挂 USB 蓝牙（给内核没有蓝牙子系统的老车机，如安卓 4.4）。
+        rows += switchRow(
+            context = context,
+            title = "用外挂 USB 蓝牙适配器",
+            description = "车机系统蓝牙用不了时（如安卓 4.4 内核没有蓝牙），OpenHC 自己驱动插在 USB 口上的蓝牙适配器。" +
+                "系统蓝牙能用时仍优先用系统的。选完插上适配器，点开始连接即可。",
+            checked = wirelessPrefs.usbBluetooth,
+        ) { value ->
+            wirelessPrefs.usbBluetooth = value
+            rebuild()
+        }
+
         // 首页显示「快速回连」（默认开）。
         rows += switchRow(
             context = context,

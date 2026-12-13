@@ -40,3 +40,6 @@ captures/
 
 # 本地并行开发用的 worktree（main 分支在这里检出一份）
 .worktrees/
+
+# 本机安全扫描工具的配置，不是项目内容
+.security/

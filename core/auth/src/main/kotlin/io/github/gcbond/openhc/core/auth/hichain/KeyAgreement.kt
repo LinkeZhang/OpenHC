@@ -124,6 +124,9 @@ internal class PakeServer(
     var peerChallenge = ByteArray(0)
         private set
     private var esk = ByteArray(0)
+
+    /** 本端 PAKE 临时公钥（epk）。0x8002 要把它回给手机，手机靠它派生会话密钥。 */
+    private var selfEpk = ByteArray(0)
     var sessionKey = ByteArray(0)
         private set
     private var hmacKey = ByteArray(0)
@@ -146,6 +149,7 @@ internal class PakeServer(
         val generator = Modp.modPow(secret, byteArrayOf(2), KeyAgreementConst.PRIME_LENGTH)
         Arrays.fill(secret, 0)
         val epk = Modp.modPow(generator, esk, KeyAgreementConst.PRIME_LENGTH)
+        selfEpk = epk
         val text = HiChainBuild.pakeResponse(selfChallenge, salt, epk)
         base.setState(ProtocolState.START_RESPONSE)
         return text
@@ -176,6 +180,8 @@ internal class PakeServer(
         serviceKey = Hkdf.sha256(sessionKey, salt, KeyAgreementConst.RETURN_KEY_INFO, keyLength)
         val proof = HmacSha256.mac(hmacKey, selfChallenge.padded16() + peerChallenge.padded16())
         base.setState(ProtocolState.FINISH)
+        // 只回 kcfData。三份金标准的车机应答都是 198 字节、只有 kcfData；
+        // 385 曾误把手机发来的 0x0002（带 challenge/epk）当金标准，已回滚。
         return HiChainBuild.pakeServerConfirm(proof)
     }
 

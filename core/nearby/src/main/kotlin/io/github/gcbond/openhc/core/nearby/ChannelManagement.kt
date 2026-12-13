@@ -61,6 +61,20 @@ internal object ChannelManagement {
         return connectId.toString().toByteArray(Charsets.US_ASCII)
     }
 
+    /**
+     * 用界面上的连接码文本直接编码（推荐）。
+     *
+     * 连接码是 6 位十进制串，可能带前导零（[io.github.gcbond.openhc.core.auth.HiCarAuthSession]
+     * 的 `PinCodes.random()` 会产出 `092659` 这种）。先转 Int 再转回字符串会丢前导零，和手机
+     * 扫码拿到的文本对不上，手机校验失败后一个字节都不回。
+     */
+    fun connectIdValue(connectId: String): ByteArray {
+        require(connectId.length == 6 && connectId.all { it in '0'..'9' }) {
+            "connectId 应为 6 位十进制数: $connectId"
+        }
+        return connectId.toByteArray(Charsets.US_ASCII)
+    }
+
     private fun decodeItem(t: Tlv): Item {
         val v = t.valueView()
         return when (t.tag) {

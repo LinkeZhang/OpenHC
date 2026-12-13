@@ -238,6 +238,14 @@ internal object HiChainBuild {
         "{\"message\":${HiChainCode.PAKE_RESPONSE},\"payload\":{$VERSION_FIELDS," +
             "\"challenge\":\"${hex(challenge)}\",\"salt\":\"${hex(salt)}\",\"epk\":\"${hex(epk)}\"}}"
 
+    /**
+     * 0x8002 PAKE 服务端确认。
+     *
+     * 【重要】只有 kcfData 一个字段。三份金标准（rk_native2 #1101、rk_sys #1093、
+     * tnt_ok #268/517/649）的车机应答全部是 198 字节、payload 只有 kcfData。
+     * 带 challenge/epk 的那个 988 字节报文是**手机发来的 0x0002**（C2H），不是车机的应答 ——
+     * 385 曾误把它当金标准去对齐，导致 0x8002 膨胀到 988 字节，已回滚。
+     */
     fun pakeServerConfirm(kcf: ByteArray): String =
         "{\"message\":${HiChainCode.PAKE_SERVER_CONFIRM_RESPONSE},\"payload\":{\"kcfData\":\"${hex(kcf)}\"}}"
 

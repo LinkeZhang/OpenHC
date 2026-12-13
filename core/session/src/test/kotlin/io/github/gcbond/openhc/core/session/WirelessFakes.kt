@@ -177,7 +177,7 @@ internal class FakeWirelessLayers : WirelessLayers {
         }
     }
 
-    override fun bluetoothNearby(initiator: Boolean): BluetoothNearbyLayer {
+    override fun bluetoothNearby(initiator: Boolean, pinCode: String): BluetoothNearbyLayer {
         calls += if (initiator) "bt.create(发起方)" else "bt.create"
         return bluetooth
     }

@@ -361,7 +361,7 @@ class WirelessReceiverSession internal constructor(
                 // 控制通道的监听先不关：它一关，它占的 RFCOMM 通道号就空出来，接着开的认证子通道监听会分到同一个号。
                 // 手机和车机之间控制通道正占着这个号的连接，同一对设备同一个通道号不能再开第二条，手机连认证子通道必失败。
                 // 等认证子通道连上再一起关（监听本身只接受一条连接，开着也不会接第二部手机）。
-                val layer = layers.bluetoothNearby(initiator = false)
+                val layer = layers.bluetoothNearby(initiator = false, pinCode = pinCode)
                 nearby = layer
                 handleBluetooth(call(WirelessStep.BLUETOOTH) { layer.start(nowMillis) }, nowMillis, out)
             }
@@ -394,7 +394,7 @@ class WirelessReceiverSession internal constructor(
             control -> {
                 diag(SessionLayer.NEARBY, "车机连上手机的蓝牙控制通道（${if (secureRetried) "加密" else "不加密"}链路），开始握手", out)
                 out.add(WirelessEvent.PhoneBluetoothConnected(target.address))
-                val layer = layers.bluetoothNearby(initiator = true)
+                val layer = layers.bluetoothNearby(initiator = true, pinCode = pinCode)
                 nearby = layer
                 handleBluetooth(call(WirelessStep.BLUETOOTH) { layer.start(nowMillis) }, nowMillis, out)
             }
@@ -792,7 +792,7 @@ class WirelessReceiverSession internal constructor(
         control = ep
         diag(SessionLayer.SESSION, "车机拨通了手机，不再等扫码，按车机主动回连继续", out)
         out.add(WirelessEvent.PhoneBluetoothConnected(target.address))
-        val layer = layers.bluetoothNearby(initiator = true)
+        val layer = layers.bluetoothNearby(initiator = true, pinCode = pinCode)
         nearby = layer
         handleBluetooth(call(WirelessStep.BLUETOOTH) { layer.start(nowMillis) }, nowMillis, out)
     }

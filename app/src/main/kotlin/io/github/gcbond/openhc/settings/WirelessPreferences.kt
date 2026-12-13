@@ -57,6 +57,16 @@ class WirelessPreferences(context: Context) {
         set(value) = prefs.edit { putBoolean(KEY_QUICK_CONNECT, value) }
 
     /**
+     * 用外挂 USB 蓝牙适配器（默认关；给内核没有蓝牙子系统的车机用，如安卓 4.4 的 K2201S）。
+     *
+     * 开着、并且车机系统蓝牙不可用时，OpenHC 自己驱动 USB 蓝牙 dongle（用户态 HCI/L2CAP/SDP/RFCOMM），
+     * 完全绕开系统的 BluetoothAdapter。系统的蓝牙能用时仍优先用系统的。
+     */
+    var usbBluetooth: Boolean
+        get() = prefs.getBoolean(KEY_USB_BLUETOOTH, false)
+        set(value) = prefs.edit { putBoolean(KEY_USB_BLUETOOTH, value) }
+
+    /**
      * 无线方式选「WiFi 直连」（默认关，即车机开热点；试验）：手机认证通过后车机建 WiFi 直连组让手机加入、不开本地热点，
      * 优先 5 GHz。下一次无线连接生效（见 [usesWifiDirect]）。
      */
@@ -149,6 +159,8 @@ class WirelessPreferences(context: Context) {
         set(value) = prefs.edit { putBoolean(KEY_GATT, value) }
 
     companion object {
+        const val KEY_USB_BLUETOOTH = "usb_bluetooth"
+
         const val DEFAULT_REPUBLISH_SECONDS = 120
         const val MAX_REPUBLISH_SECONDS = 3600
 

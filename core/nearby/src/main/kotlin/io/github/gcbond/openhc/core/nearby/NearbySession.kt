@@ -54,6 +54,17 @@ class NearbySession(
     private val random: SecureRandom,
     val link: NearbyLink = NearbyLink.USB,
     val initiator: Boolean = link == NearbyLink.WIFI,
+    /**
+     * 界面上显示给用户的 6 位连接码；给了就用它当 connectId，不给才自己随机生成。
+     *
+     * 手机扫码时拿到的就是这个连接码，握手第一帧必须回同一个值，否则手机认为
+     * 「这不是我扫的那台车机」，连一个字节都不回。实测原生车机发的就是屏幕上的码
+     * （屏幕 555362 → 帧里 `8f 86 "555362"`）。
+     *
+     * 用字符串而不是 Int：连接码可能带前导零（如 `092659`），转成 Int 会丢掉前导零变成 5 位，
+     * 既过不了 `connectIdValue` 的 6 位校验，也和手机扫码拿到的文本不一致。
+     */
+    private val connectId: String? = null,
 ) {
     init {
         require(link != NearbyLink.USB || !initiator) { "有线控制通道上车机只当应答方" }
@@ -129,7 +140,9 @@ class NearbySession(
         started = true
         deadline = nowMillis + HANDSHAKE_TIMEOUT_MILLIS
         val out = ArrayList<NearbyAction>(2)
-        val payload = encodeTlv(ChannelManagement.TAG_CONNECT_ID, ChannelManagement.connectIdValue(nextConnectId()))
+        val idText = connectId?.let { ChannelManagement.connectIdValue(it) }
+            ?: ChannelManagement.connectIdValue(nextConnectId())
+        val payload = encodeTlv(ChannelManagement.TAG_CONNECT_ID, idText)
         send(ChannelManagement.OUTER_TYPE, payload, out)
         if (initiator) {
             val request = ByteWriter()

@@ -89,7 +89,7 @@ class RealWirelessFlowTest {
         private val real = ProductionWirelessLayers(config)
         val fake = FakeWirelessLayers()
 
-        override fun bluetoothNearby(initiator: Boolean) = real.bluetoothNearby(initiator)
+        override fun bluetoothNearby(initiator: Boolean, pinCode: String) = real.bluetoothNearby(initiator, pinCode)
         override fun auth(pinCode: String) = fake.auth(pinCode)
         override fun wifiPhase(config: ReceiverConfig): Layers = object : Layers by fake.wifi {
             override fun nearby() = WifiPhaseLayers(config).nearby()
