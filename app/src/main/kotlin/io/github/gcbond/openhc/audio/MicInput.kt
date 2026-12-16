@@ -42,6 +42,10 @@ internal class MicInput(context: Context, private val attemptId: Int) : MicStrea
     @Volatile
     private var closed = false
 
+    /** 中转模式：把手机要的麦克风格式下发给接收端；本机不采集，收到的数据直接送手机。 */
+    @Volatile private var relaySendConfig: ((codec: Int, sampleRate: Int, channels: Int, bits: Int) -> Unit)? = null
+    @Volatile private var relaySendStop: (() -> Unit)? = null
+
     // 以下只在 worker 线程上访问。
     private var capture: MicCapture? = null
     private var encoder: MicAacEncoder? = null
@@ -56,20 +60,49 @@ internal class MicInput(context: Context, private val attemptId: Int) : MicStrea
         this.submit = submit
     }
 
+    /** 中转模式：麦克风改用接收端——手机要麦克风时把格式下发给接收端，本机不采集。 */
+    fun attachRelay(
+        sendConfig: (codec: Int, sampleRate: Int, channels: Int, bits: Int) -> Unit,
+        sendStop: () -> Unit,
+    ) {
+        relaySendConfig = sendConfig
+        relaySendStop = sendStop
+    }
+
+    /** 中转端收到接收端回传的麦克风数据后，直接投给协议线程送给手机。 */
+    fun feedRemote(bytes: ByteArray) {
+        send(bytes)
+    }
+
     override fun onMicEvent(event: MicEvent) {
         Log.i(TAG, "[$attemptId] $event")
+        val relay = relaySendConfig
         when (event) {
-            is MicEvent.Started -> post { start(event.parameters) }
-            is MicEvent.ParametersChanged -> post { if (capture != null) start(event.parameters) }
-            is MicEvent.Stopped -> post { stop("麦克风会话结束（${event.reason.label}）") }
+            is MicEvent.Started -> if (relay != null) {
+                relay(relayCodec(event.parameters), event.parameters.sampleRate, event.parameters.channels, event.parameters.bitsPerSample)
+            } else {
+                post { start(event.parameters) }
+            }
+            is MicEvent.ParametersChanged -> if (relay != null) {
+                relay(relayCodec(event.parameters), event.parameters.sampleRate, event.parameters.channels, event.parameters.bitsPerSample)
+            } else {
+                post { if (capture != null) start(event.parameters) }
+            }
+            is MicEvent.Stopped -> {
+                relaySendStop?.invoke()
+                post { stop("麦克风会话结束（${event.reason.label}）") }
+            }
             else -> Unit
         }
     }
+
+    private fun relayCodec(p: MicParameters): Int = if (p.codec == MicCodec.AAC) 1 else 0
 
     /** 连接结束：停采集、关线程。只在调度线程上调用（执行器已经停了，不会再有回调）。 */
     override fun close() {
         if (closed) return
         closed = true
+        relaySendStop?.invoke()
         post { stop("连接结束") }
         worker.shutdown()
         if (!worker.awaitTermination(CLOSE_WAIT_MILLIS, TimeUnit.MILLISECONDS)) Log.w(TAG, "[$attemptId] 麦克风线程没有按时退出")

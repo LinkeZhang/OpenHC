@@ -178,6 +178,8 @@ private fun CategoryContent(
     when (category) {
         SettingsCategory.PICTURE -> PictureSettingsSection(settings, screen)
         SettingsCategory.CONNECTION -> SettingsGroup(stringResource(R.string.settings_group_connection)) {
+            RelayModeSetting()
+
             WiredOnlySetting(wireless)
             WiredModeSetting()
             QuickConnectSetting(wireless)

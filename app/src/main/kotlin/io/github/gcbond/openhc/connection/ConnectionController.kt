@@ -26,6 +26,11 @@ import io.github.gcbond.openhc.core.session.SessionEvent
 import io.github.gcbond.openhc.core.session.SessionOutput
 import io.github.gcbond.openhc.core.session.SocketRunner
 import io.github.gcbond.openhc.core.session.VideoParameters
+import io.github.gcbond.openhc.core.dmsdp.audio.AudioStreamListener
+import io.github.gcbond.openhc.relay.RelayServer
+import io.github.gcbond.openhc.relay.RemoteAudioSink
+import io.github.gcbond.openhc.relay.RemoteVideoSink
+import io.github.gcbond.openhc.settings.RelayPreferences
 import io.github.gcbond.openhc.connection.stack.UsbSocketRunner
 import io.github.gcbond.openhc.input.MediaKeys
 import io.github.gcbond.openhc.platform.log.Log
@@ -413,6 +418,7 @@ class ConnectionController(context: Context) {
             // TUN 和无线模式：runner 先起，控制监听绑在通配地址上，等 ControlListening 再走有线。
             current.runner.start()
         }
+        current.relayServer?.start()
         watchTermination(current)
     }
 
@@ -433,7 +439,25 @@ class ConnectionController(context: Context) {
         val config: ReceiverConfig,
         val permissionGraceMs: Long,
     ) {
-        val sink = ForwardingSink()
+        /** 是否“中转手机”模式：本机不解码/不放音，音视频经 TCP 转发给车机瘦客户端。 */
+        val relayEnabled = RelayPreferences(app).isRelay
+
+        /** 中转服务端：车机瘦客户端连进来，收输入、发音视频；非中转模式为 null。 */
+        val relayServer: RelayServer? = if (relayEnabled) {
+            RelayServer(
+                RelayPreferences(app).port,
+                onInput = { input -> sendInput(input) },
+                onControl = { cmd ->
+                    if (cmd == io.github.gcbond.openhc.relay.RelayProtocol.CTRL_STOP) this@ConnectionController.stop()
+                },
+                onMic = { bytes -> mic.feedRemote(bytes) },
+                log = { msg -> Log.i(TAG, "[relay] $msg") },
+            )
+        } else null
+        private val remoteVideoSink = relayServer?.let { s -> RemoteVideoSink { bytes, ptsUs -> s.sendVideo(bytes, ptsUs) } }
+        private val remoteAudioSink = relayServer?.let { s -> RemoteAudioSink { p -> s.sendAudio(p) } }
+
+        val sink = ForwardingSink().also { if (relayEnabled) it.target = remoteVideoSink }
 
         /** 车机媒体键的去处（[MediaKeys]）：按键在主线程上转进来，投到协议线程上发给手机。 */
         val keys = MediaKeys.Target("有线 #$id") { key ->
@@ -444,13 +468,23 @@ class ConnectionController(context: Context) {
          * 声音出口：音频回调在协议线程上，收尾时在执行器停下之后关。车机这边的焦点变化（别的应用抢走焦点等）
          * 投到协议线程上发给手机；媒体焦点拿着与否报给 [MediaKeys]（媒体按钮会话跟着它建和关）。
          */
-        val audio: AudioOutput = AudioOutput(app, id, mediaFocusChanged = { held -> MediaKeys.mediaFocus(keys, held) }) { change ->
+        val audio: AudioOutput? = if (relayEnabled) null else AudioOutput(app, id, mediaFocusChanged = { held -> MediaKeys.mediaFocus(keys, held) }) { change ->
             post { session.sendAudioFocus(change) }
         }
 
         /** 车机麦克风入口：麦克风回调在协议线程上，采到的声音经执行器投回协议线程送出；收尾时同样在执行器停下之后关。 */
         val mic: MicInput = MicInput(app, id)
-        val session: ReceiverSession = ReceiverSession(config, sink, audio, mic)
+        init {
+            // 中转模式：麦克风改用接收端（手机要麦克风时把格式下发，接收端采集后回传）。
+            if (relayEnabled) {
+                mic.attachRelay(
+                    sendConfig = { codec, sr, ch, bits -> relayServer?.sendMicConfig(codec, sr, ch, bits) },
+                    sendStop = { relayServer?.sendMicStop() },
+                )
+            }
+        }
+        private val audioListener: AudioStreamListener = audio ?: remoteAudioSink ?: AudioStreamListener.NONE
+        val session: ReceiverSession = ReceiverSession(config, sink, audioListener, mic)
 
         /**
          * 有线连接的用户态协议栈执行器。
@@ -566,6 +600,8 @@ class ConnectionController(context: Context) {
     }
 
     private fun prepareDecoder(current: Attempt, video: VideoParameters) {
+        // 中转模式：本机不解码，视频帧已在 [ForwardingSink] 旁路给车机，这里什么都不建。
+        if (current.relayEnabled) return
         val decoder = synchronized(current.decoderLock) {
             if (current.tearingDown) return
             current.videoDecoder ?: VideoDecoder(DecoderListener(current.id), current.videoOptions).also {
@@ -576,7 +612,7 @@ class ConnectionController(context: Context) {
         }
         // 有视频流了：让音频改用薄缓冲。视频解码到上屏只要 13ms，音频厚缓冲却要 1000ms，
         // 差一秒就是音画不同步（实测安卓 9 车机播视频时很明显）。
-        current.audio.onVideoActive(true)
+        current.audio?.onVideoActive(true)
         decoder.prepare(video.width, video.height, video.fps)
     }
 
@@ -606,7 +642,15 @@ class ConnectionController(context: Context) {
                 if (current.keyNegotiated && !current.tearingDown) MediaKeys.ready(app, current.keys)
             }
             is SessionEvent.DeviceSessionReady -> CarHome.onDeviceSessionReady()
-            SessionEvent.ProjectionPaused -> CarHome.onProjectionPaused("有线 #${current.id}")
+            // 点「车机」图标：中转模式让接收端回桌面（本机保持中转），本机直接投屏时才自己回桌面。
+            SessionEvent.ProjectionPaused -> if (current.relayEnabled) {
+                CarHome.onProjectionPaused("有线 #${current.id}") {
+                    io.github.gcbond.openhc.relay.RelayHomeSignal.bump()
+                    current.relayServer?.sendControl(io.github.gcbond.openhc.relay.RelayProtocol.CMD_REMOTE_HOME)
+                }
+            } else {
+                CarHome.onProjectionPaused("有线 #${current.id}")
+            }
             is SessionEvent.Ended -> if (current.tearingDown) maybeFinish(current) else teardown(current)
             else -> Unit
         }
@@ -765,8 +809,9 @@ class ConnectionController(context: Context) {
         current.usbRunner?.close()
         current.runner.close()
         // 声音：执行器已经停了，不会再有音频回调。
-        current.audio.close()
+        current.audio?.close()
         current.mic.close()
+        current.relayServer?.stop()
         // 2. 解码器：执行器停了就不会再有帧送进来；关闭超时、强行放弃时协议线程可能还在建，见 [Attempt.decoderLock]。
         val decoder = synchronized(current.decoderLock) {
             current.sink.target = null

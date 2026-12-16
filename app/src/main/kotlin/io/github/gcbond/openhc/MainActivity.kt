@@ -391,6 +391,244 @@ private fun AppRoot(
     var autoShownAttempt by remember { mutableIntStateOf(0) }
     var autoShownWireless by remember { mutableIntStateOf(0) }
     val context = LocalContext.current
+    // ---- 中转方案（relay）：接收端首页与控制通道 ----
+    val relayPrefs = remember(context) { io.github.gcbond.openhc.settings.RelayPreferences(context) }
+    val relayReceiver = relayPrefs.mode == io.github.gcbond.openhc.settings.RelayPreferences.MODE_RECEIVER
+    val relayTransmitter = relayPrefs.mode == io.github.gcbond.openhc.settings.RelayPreferences.MODE_RELAY
+    var relayConnected by remember { mutableStateOf(false) }
+    var relayPhase by remember { mutableIntStateOf(0) }
+    var relayQr by remember { mutableStateOf<String?>(null) }
+    var relayTitle by remember { mutableStateOf<String?>(null) }
+    var relayDetail by remember { mutableStateOf<String?>(null) }
+    var relayNotice by remember { mutableStateOf<String?>(null) }
+    var relayViewing by remember { mutableStateOf(false) }
+    var relayPaused by remember { mutableStateOf(false) }
+    var relaySeenHomeSeq by remember { mutableIntStateOf(-1) }
+    var relayReceivers by remember { mutableStateOf<List<io.github.gcbond.openhc.relay.RelayDiscovery.ReceiverInfo>>(emptyList()) }
+    var relayScanning by remember { mutableStateOf(false) }
+    var relaySelectedIp by remember { mutableStateOf(relayPrefs.selectedIp.ifEmpty { null }) }
+    val relayControl = remember { java.util.concurrent.atomic.AtomicReference<io.github.gcbond.openhc.relay.RelayControlClient?>(null) }
+    androidx.compose.runtime.DisposableEffect(relayReceiver) {
+        if (!relayReceiver) {
+            onDispose {}
+        } else {
+            val mainHandler = android.os.Handler(context.mainLooper)
+            val discovery = io.github.gcbond.openhc.relay.RelayDiscoveryServer(
+                infoProvider = {
+                    // 真实屏幕尺寸 + 设备密度：密度不传会用 ReceiverInfo 默认的 90dpi/density 1.0，
+                    // HiCar 按 90dpi 排版，图标会显得特别小。帧率报 30，降低接收端硬解压力。
+                    val real = android.util.DisplayMetrics()
+                    @Suppress("DEPRECATION")
+                    (context.getSystemService(android.content.Context.WINDOW_SERVICE) as android.view.WindowManager)
+                        .defaultDisplay.getRealMetrics(real)
+                    val app = context.resources.displayMetrics
+                    io.github.gcbond.openhc.relay.RelayDiscovery.ReceiverInfo(
+                        "", android.os.Build.MODEL ?: "接收端",
+                        real.widthPixels, real.heightPixels, 30, 0,
+                        app.densityDpi, app.density.toDouble(),
+                    )
+                },
+                onConnect = { relayIp -> relayPrefs.serverIp = relayIp },
+                log = { Log.i("OpenHC-Relay", it) },
+            ).also { it.start() }
+            val client = io.github.gcbond.openhc.relay.RelayControlClient(
+                relayPrefs.serverIp.ifEmpty { "192.168.43.1" },
+                onState = { phase, qr, homeSeq, title, detail, notice ->
+                    mainHandler.post {
+                        relayPhase = phase
+                        relayQr = qr
+                        relayTitle = title
+                        relayDetail = detail
+                        relayNotice = notice
+                        if (relaySeenHomeSeq < 0) {
+                            relaySeenHomeSeq = homeSeq
+                        } else if (homeSeq > relaySeenHomeSeq) {
+                            relaySeenHomeSeq = homeSeq
+                            context.sendBroadcast(
+                                android.content.Intent(io.github.gcbond.openhc.relay.RelayClientActivity.ACTION_RELAY_HOME)
+                                    .setPackage(context.packageName),
+                            )
+                        }
+                        if (phase == 4 && !relayViewing && !relayPaused) {
+                            relayViewing = true
+                            val intent = android.content.Intent(context, io.github.gcbond.openhc.relay.RelayClientActivity::class.java)
+                            intent.putExtra("relay_ip", relayPrefs.serverIp.ifEmpty { "192.168.43.1" })
+                            context.startActivity(intent)
+                        } else if (phase == 0 && relayViewing) {
+                            relayViewing = false
+                            context.sendBroadcast(
+                                android.content.Intent(io.github.gcbond.openhc.relay.RelayClientActivity.ACTION_RELAY_STOPPED)
+                                    .setPackage(context.packageName),
+                            )
+                        }
+                    }
+                },
+                onConnected = { ok -> mainHandler.post { relayConnected = ok } },
+                log = { Log.i("OpenHC-Relay", it) },
+            ).also { it.start(); relayControl.set(it) }
+            onDispose {
+                client.close()
+                discovery.stop()
+                relayControl.set(null)
+            }
+        }
+    }
+    // 接收端在投屏页点「车机」回桌面后：标记暂停，等回到前台再重连投屏页（否则会停在接收首页）。
+    val relayPausedReceiver = remember {
+        object : android.content.BroadcastReceiver() {
+            override fun onReceive(c: android.content.Context?, intent: android.content.Intent?) {
+                if (intent?.action == io.github.gcbond.openhc.relay.RelayClientActivity.ACTION_RELAY_PAUSED) {
+                    relayPaused = true
+                    relayViewing = false
+                }
+            }
+        }
+    }
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        @Suppress("DEPRECATION")
+        context.registerReceiver(
+            relayPausedReceiver,
+            android.content.IntentFilter(io.github.gcbond.openhc.relay.RelayClientActivity.ACTION_RELAY_PAUSED),
+        )
+        onDispose { try { context.unregisterReceiver(relayPausedReceiver) } catch (_: IllegalArgumentException) {} }
+    }
+    // 回到前台：中转端还在投屏（phase 4）就重新进投屏页重连，拿回画面。
+    val relayLifecycleOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
+    androidx.compose.runtime.DisposableEffect(relayLifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME && relayReceiver && relayPhase == 4) {
+                val target = io.github.gcbond.openhc.relay.RelayClientActivity::class.java
+                if (io.github.gcbond.openhc.relay.RelayClientActivity.relayAlive) {
+                    // 后台还在收流：直接把它带到前台，复用解码器/连接，秒进。
+                    relayPaused = false
+                    relayViewing = true
+                    val intent = android.content.Intent(context, target).addFlags(android.content.Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+                    intent.putExtra("relay_ip", relayPrefs.serverIp.ifEmpty { "192.168.43.1" })
+                    context.startActivity(intent)
+                } else if (relayPaused) {
+                    relayPaused = false
+                    relayViewing = true
+                    val intent = android.content.Intent(context, target)
+                    intent.putExtra("relay_ip", relayPrefs.serverIp.ifEmpty { "192.168.43.1" })
+                    context.startActivity(intent)
+                }
+            }
+        }
+        relayLifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { relayLifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    // 中转端首页：扫描接收端 / 勾选保存接收端能力（分辨率等用于推流画布）。
+    val relayScan: () -> Unit = {
+        if (!relayScanning) {
+            relayScanning = true
+            val scanHandler = android.os.Handler(context.mainLooper)
+            Thread({
+                val found = io.github.gcbond.openhc.relay.RelayDiscovery.scan()
+                scanHandler.post { relayReceivers = found; relayScanning = false }
+            }, "RelayScan").start()
+        }
+    }
+    val relaySelect: (io.github.gcbond.openhc.relay.RelayDiscovery.ReceiverInfo) -> Unit = { info ->
+        relaySelectedIp = info.ip
+        relayPrefs.selectedIp = info.ip
+        relayPrefs.recvWidth = info.width
+        relayPrefs.recvHeight = info.height
+        relayPrefs.recvFps = info.fps
+        relayPrefs.recvClarity = info.clarity
+        relayPrefs.recvDpi = info.dpi
+        relayPrefs.recvDensity = info.density.toFloat()
+    }
+    // 有线中转：插上 USB 且本机没有有线 IP 时，尝试自动开 USB 共享；无权限则跳到系统设置引导。
+    val openUsbTetherSettings = {
+        for (a in listOf(
+            "android.settings.TETHER_SETTINGS",
+            android.provider.Settings.ACTION_WIRELESS_SETTINGS,
+            android.provider.Settings.ACTION_SETTINGS,
+        )) {
+            try {
+                context.startActivity(android.content.Intent(a))
+                break
+            } catch (_: Exception) {
+            }
+        }
+    }
+    val tryStartUsbTethering = {
+        try {
+            val cm = context.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+            val cbClass = Class.forName("android.net.ConnectivityManager\$OnStartTetheringCallback")
+            val cb: Any? = if (cbClass.isInterface) {
+                java.lang.reflect.Proxy.newProxyInstance(cbClass.classLoader, arrayOf(cbClass)) { _, _, _ -> null }
+            } else {
+                null
+            }
+            val m = android.net.ConnectivityManager::class.java.getMethod(
+                "startTethering", Int::class.javaPrimitiveType, Boolean::class.javaPrimitiveType, cbClass,
+            )
+            m.invoke(cm, 1, false, cb)
+            true
+        } catch (e: Exception) {
+            Log.w("OpenHC-Relay", "自动开启 USB 共享失败：${e.message}")
+            false
+        }
+    }
+    val usbAttempted = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        val receiver = object : android.content.BroadcastReceiver() {
+            override fun onReceive(c: android.content.Context?, intent: android.content.Intent?) {
+                if (intent?.action != "android.hardware.usb.action.USB_STATE") return
+                if (!intent.getBooleanExtra("connected", false)) {
+                    usbAttempted.set(false)
+                    return
+                }
+                if (!relayReceiver && !relayTransmitter) return
+                if (io.github.gcbond.openhc.relay.RelayDiscovery.localWiredIps().isNotEmpty()) return
+                if (!usbAttempted.compareAndSet(false, true)) return
+                // 不在后台自动跳系统设置页（体验差）：只静默尝试开共享，失败就让车主在首页主动点按钮。
+                tryStartUsbTethering()
+            }
+        }
+        @Suppress("DEPRECATION")
+        context.registerReceiver(receiver, android.content.IntentFilter("android.hardware.usb.action.USB_STATE"))
+        onDispose { try { context.unregisterReceiver(receiver) } catch (_: IllegalArgumentException) {} }
+    }
+    // 中转端：给接收端提供 39102 控制服务（状态/二维码/停止），接收端靠它拿中转进度。
+    androidx.compose.runtime.DisposableEffect(relayTransmitter) {
+        if (!relayTransmitter) {
+            onDispose {}
+        } else {
+            val handler = android.os.Handler(context.mainLooper)
+            val server = io.github.gcbond.openhc.relay.RelayControlServer(
+                onCommand = { cmd ->
+                    handler.post {
+                        when (cmd) {
+                            io.github.gcbond.openhc.relay.RelayControlConst.CMD_START -> wirelessStart.start()
+                            io.github.gcbond.openhc.relay.RelayControlConst.CMD_QUICK -> {
+                                val last = WirelessPreferences(context).lastPhone
+                                if (last != null) wirelessStart.reconnect(last, "接收端请求快速连接")
+                            }
+                            io.github.gcbond.openhc.relay.RelayProtocol.CTRL_STOP -> wireless.stop()
+                            io.github.gcbond.openhc.relay.RelayControlConst.CMD_RESTART -> {
+                                wireless.stop()
+                                handler.postDelayed({
+                                    val last = WirelessPreferences(context).lastPhone
+                                    if (last != null) wirelessStart.reconnect(last, "接收端从桌面回来重启") else wirelessStart.start()
+                                }, 700)
+                            }
+                        }
+                    }
+                    val ws = wireless.state.value
+                    io.github.gcbond.openhc.relay.ControlState(
+                        ws.phase.ordinal,
+                        ws.qrCode?.takeIf { ws.phase == io.github.gcbond.openhc.wireless.WirelessPhase.WAITING_FOR_SCAN },
+                        io.github.gcbond.openhc.relay.RelayHomeSignal.current(),
+                        relayPhaseTitle(ws.phase.ordinal),
+                    )
+                },
+                log = { Log.i("OpenHC-Relay", it) },
+            ).also { it.start() }
+            onDispose { server.stop() }
+        }
+    }
     // 进设置页时「下次连接才生效」各项的值；回首页时对比，正在进行的连接用不上的改动弹框提醒。
     var settingsOnEntry by remember { mutableStateOf<Map<PendingSetting, String>?>(null) }
     var reconnectReminder by remember { mutableStateOf<List<PendingSetting>>(emptyList()) }
@@ -414,12 +652,12 @@ private fun AppRoot(
 
     LaunchedEffect(state.phase, state.attempt, wState.phase, wState.attempt) {
         when {
-            wirelessProjecting && autoShownWireless != wState.attempt -> {
+            wirelessProjecting && !relayTransmitter && autoShownWireless != wState.attempt -> {
                 autoShownWireless = wState.attempt
                 projectionWireless = true
                 screen = Screen.PROJECTION
             }
-            state.phase == Phase.PROJECTING && autoShownAttempt != state.attempt -> {
+            state.phase == Phase.PROJECTING && !relayTransmitter && autoShownAttempt != state.attempt -> {
                 autoShownAttempt = state.attempt
                 projectionWireless = false
                 screen = Screen.PROJECTION
@@ -453,7 +691,36 @@ private fun AppRoot(
     }
 
     when (screen) {
-        Screen.HOME -> HomeScreen(
+        Screen.HOME -> when {
+            relayReceiver -> io.github.gcbond.openhc.ui.RelayReceiverScreen(
+                connected = relayConnected,
+                phase = relayPhase,
+                qr = relayQr,
+                title = relayTitle,
+                detail = relayDetail,
+                notice = relayNotice,
+                wiredIp = io.github.gcbond.openhc.relay.RelayDiscovery.localWiredIps().firstOrNull(),
+                canControl = true,
+                onQuick = { relayControl.get()?.sendCommand(io.github.gcbond.openhc.relay.RelayControlConst.CMD_QUICK) },
+                onWireless = { relayControl.get()?.sendCommand(io.github.gcbond.openhc.relay.RelayControlConst.CMD_START) },
+                onStop = { relayControl.get()?.sendCommand(io.github.gcbond.openhc.relay.RelayProtocol.CTRL_STOP) },
+                onOpenSettings = openSettings,
+                onOpenUsbTether = openUsbTetherSettings,
+            )
+            relayTransmitter -> io.github.gcbond.openhc.ui.RelayTransmitterScreen(
+                receivers = relayReceivers,
+                scanning = relayScanning,
+                selectedIp = relaySelectedIp,
+                phase = wState.phase.ordinal,
+                wiredIp = io.github.gcbond.openhc.relay.RelayDiscovery.localWiredIps().firstOrNull(),
+                onScan = relayScan,
+                onSelect = relaySelect,
+                onStart = { wirelessStart.start() },
+                onStop = { wireless.stop() },
+                onOpenSettings = openSettings,
+                onOpenUsbTether = openUsbTetherSettings,
+            )
+            else -> HomeScreen(
             wired = state,
             wireless = wState,
             identity = identity,
@@ -482,6 +749,7 @@ private fun AppRoot(
             },
             onOpenSettings = openSettings,
         )
+        }
         Screen.SETTINGS -> {
             val screenSpec = remember { io.github.gcbond.openhc.connection.DisplayArea.screenFor(context, settings.fullScreen) }
             val systemBluetooth = remember { DeviceInfo.systemBluetoothAddress(context) }
@@ -509,4 +777,13 @@ private fun AppRoot(
     if (reconnectReminder.isNotEmpty() && screen == Screen.HOME) {
         ReconnectReminderDialog(reconnectReminder, reminderWhileProjecting) { reconnectReminder = emptyList() }
     }
+}
+/** 中转端无线阶段 → 接收端镜像显示的标题（纯文案，不依赖 Compose 资源）。 */
+private fun relayPhaseTitle(phase: Int): String = when (phase) {
+    1 -> "准备中"
+    2 -> "等待扫码"
+    3 -> "连接中"
+    4 -> "投屏中"
+    5 -> "正在停止"
+    else -> "中转模式"
 }
