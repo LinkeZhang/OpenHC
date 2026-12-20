@@ -101,6 +101,7 @@ android {
         //      现在会发 RememberedChannelStale 让调用方清号，免得下次回连又先在那个错号上白撞一次。
         //   4) 不分流的手机（鸿蒙 4.2 实测）把小艺的声音混在媒体那一路里，原来「语音助手在用就压低媒体」
         //      等于把小艺自己压到三成；现在只在助手的声音另有单独一路时才压低。
+
         //   5) 378：外挂 USB 蓝牙（dongle）路径的 SDP 只报 1 条 FE35，手机拿不到第二条连接来协商
         //      WiFi 数据通道，认证通过后 9 秒零字节直接 DISC。现在控制服务在 SDP 里多报 2 条别名
         //      通道（对齐原生车机的 3 条 FE35），别名通道的数据统一回流到控制通道处理。
@@ -208,8 +209,11 @@ android {
         //   · aclPayloadLimit / 等接收静默 / 均匀分片（391/392/393，均无效）
         // 最终保持：完全尊重控制器自报 MTU（679）、AuthEnable=0、兜底 3 秒、
         // CoD 0x1A0110、不发 EIR。当前卡点记录见 docs/ 下的卡点文档。
-        versionCode = 325
-        versionName = "0.3.8-android4"
+        // 【0.4.0】合并 phone-relay 的 0.3.9 中转模式（relay）：中转端只转发音视频、
+        // 本机不投屏；接收端按渠道分播放器，有线中转支持多网卡/记忆中转 IP。
+        // 同时包含外挂 USB 蓝牙（用户态 HCI/L2CAP/SDP/RFCOMM）的扫码修复与快速回连。
+        versionCode = 326
+        versionName = "0.4.0-android4"
         // 方法数超过 64K，安卓 4.x 要用 MultiDex 分包（5.0 起系统自带）。
         multiDexEnabled = true
     }
