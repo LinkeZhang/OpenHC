@@ -90,6 +90,18 @@ class HciController(
     @Volatile
     private var controllerAclMtu: Int = 64
 
+    /**
+     * 按 dongle 型号覆盖 ACL 分片上限。
+     *
+     * 正品 CSR8510 A10 自报 310，但实测手机 HiCar 的 0x8003 只有按 679 分两包才收得下；
+     * 这个覆盖由 UsbBluetoothHub 按 VID/PID 设置，其他 dongle 保持自报值。
+     */
+    @Volatile
+    var aclChunkOverride: Int? = null
+
+    /** 给 RFCOMM 层判断「这一帧是否会跨 ACL 分片」。 */
+    val aclMtu: Int get() = controllerAclMtu
+
     /** 控制器能同时容纳的未完成 ACL 包数。 */
     @Volatile
     private var controllerAclPkts: Int = 1
@@ -177,11 +189,12 @@ class HciController(
         // 原生 rk3399 内置芯片发的是 0x0C6D 020101，那是 LE Host Support，跟 SC 无关。
         // 这里什么都不发，保持 372 的行为。
         writeIoCapability()
-        // Authentication_Enable = 0（回到 383 的行为）。
+        // Authentication_Enable = 0。
         //
-        // 395 曾改成 1，想让控制器自己在链路建立后发起认证、绕开 Mate 40 的 legacy PIN。
-        // 实测无效：Mate 40 仍然 0x17 → 0x16 → 30.0 秒后 0x22，SSP 一次都没出现。
-        // 既然没有收益，就回退到 383 时 Mate 80 能正常扫码的状态。
+        // 【MITM 确认实验结论】临时改成 1 后：手机直接走 legacy PIN（0x16）→ 30 秒 LMP
+        // 超时失败（0x22），连 SSP/0x18 都没出现；而保持 0 时走 SSP 但 Link Key Type 只报
+        // 0x04（Just Works，未认证）。这颗 CSR8510 无论 0/1 都拿不到 authenticated(0x05)，
+        // 属固件限制，要 MITM 只能换 dongle。故保持 0（回到能扫码的状态）。
         command(Hci.CMD_WRITE_AUTHENTICATION_ENABLE, byteArrayOf(0x00))
 
         log("USB 蓝牙已进入可连接状态（名称「$localName」，类别 0x%06X）".format(classOfDevice))
@@ -405,8 +418,9 @@ class HciController(
         // 【394 已回退】曾把分片上限抬到至少 760（ACL_SINGLE_FRAME_MIN，已删），
         // 让 0x8003（757）单包发出。但 394~397 四次实测 Mate 40 全部卡在配对阶段
         // （0x17 → 0x16 → 30 秒 0x22），这个改动一次都没被验证到。
-        // 现在回到 393 的行为：完全尊重控制器自报 MTU。
-        val chunkMax = controllerAclMtu.coerceIn(27, ACL_CHUNK_BYTES)
+        // 现在回到 393 的行为：完全尊重控制器自报 MTU；CSR8510 A10 由 profile 覆盖 679。
+        val chunkMax = (aclChunkOverride ?: controllerAclMtu).coerceIn(27, ACL_CHUNK_BYTES)
+        if (aclChunkOverride != null) log("CSR8510 A10 兼容：ACL 分片上限 $chunkMax（控制器自报 $controllerAclMtu）")
 
         // 【393 的「末片过短就均匀分片」和 392 的「大帧前等接收静默」都已回退】
         // 393 实测无效：均匀分片后手机仍然零响应，说明末片长度不是根因。
@@ -767,6 +781,10 @@ class HciController(
         // 导致 HiCar 的数据通道协商发不出去（383 实测：0x8003 之后 9 秒零字节直接 DISC）。
         // 后续每次收到 Mode Change → Sniff 事件还会再退（见 onModeChange）。
         exitSniff(handle)
+        // 再把 Link Policy 写成 0，从根上禁止进 Sniff。22:38 成功扫码的调试包就有这一步；
+        // 只靠被动 Exit Sniff 时，CSR8510 可能不报 Mode Change 就切 Sniff，手机建 RFCOMM 会放弃。
+        disableSniff(handle)
+
         listener.onAclConnected(handle, address)
     }
 
@@ -778,6 +796,21 @@ class HciController(
             expectComplete = false,
         )
     }
+
+    /** 写 Link Policy Settings = 0：禁止 Sniff/Hold/Park，让链路保持 Active。 */
+    private fun disableSniff(handle: Int) {
+        command(
+            Hci.CMD_WRITE_LINK_POLICY_SETTINGS,
+            byteArrayOf(
+                (handle and 0xFF).toByte(),
+                ((handle ushr 8) and 0xFF).toByte(),
+                0x00,
+                0x00,
+            ),
+            expectComplete = false,
+        )
+    }
+
 
     private fun onConnectionRequest(p: ByteArray) {
         val address = Hci.addressText(p, 0)

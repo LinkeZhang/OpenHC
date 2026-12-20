@@ -107,6 +107,15 @@ object Hci {
     const val CMD_AUTHENTICATION_REQUESTED = 0x0411
     /** 退出 Sniff 模式：参数只有 handle(2)。见 [EVT_MODE_CHANGE] 的说明。 */
     const val CMD_EXIT_SNIFF_MODE = 0x0404
+
+    /**
+     * 写链路策略（Write Link Policy Settings）：参数 = handle(2) + policy(2，0x0000 = 全部禁止)。
+     *
+     * 22:38 成功的调试包里有这一步：ACL 建立后主动禁用 Sniff/Hold/Park，让链路保持 Active。
+     * 只靠「收到 Mode Change(0x14) 再 Exit Sniff」不够——CSR8510 有时不报 0x14 就切进 Sniff，
+     * 手机随后发起 RFCOMM 连接会连不进来（表现：SDP 查到 FE35 后直接放弃、不建 RFCOMM）。
+     */
+    const val CMD_WRITE_LINK_POLICY_SETTINGS = 0x0C0D
     const val CMD_SET_CONNECTION_ENCRYPTION = 0x0413
     const val CMD_READ_REMOTE_SUPPORTED_FEATURES = 0x041B
     /**
