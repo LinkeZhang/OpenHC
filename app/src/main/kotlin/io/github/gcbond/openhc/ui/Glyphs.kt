@@ -33,6 +33,7 @@ internal object Glyphs {
         "M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18z M12 9.5a2.5 2.5 0 1 0 0 5a2.5 2.5 0 1 0 0-5z " +
             "M3.5 10.5h6 M14.5 10.5h6 M12 14.5V21"
     const val Document = "M14 2H6v20h12V6z M14 2v4h4 M8 13h8 M8 17h5"
+    const val Bluetooth = "M6.5 6.5L17.5 17.5L12 23V1L17.5 6.5L6.5 17.5"
 
     /** 两个箭头反向绕一圈：在两种无线方式之间换。 */
     const val Swap = "M17 3l3 3-3 3 M20 6H8a4 4 0 0 0-4 4v1 M7 21l-3-3 3-3 M4 18h12a4 4 0 0 0 4-4v-1"

@@ -42,4 +42,27 @@ object WirelessNetworkPlan {
 
     /** 各步时限：开热点的时限放宽到 [HOTSPOT_NETWORK_START_MILLIS]，其余用会话的默认值。 */
     fun timeouts(): WirelessTimeouts = WirelessTimeouts(networkStartMillis = HOTSPOT_NETWORK_START_MILLIS)
+
+    /**
+     * 这次连接要不要提前把车机的本地热点开好留着（等手机认证通过时直接用）。
+     *
+     * 纯逻辑，不引用安卓类，由 JVM 单元测试覆盖。
+     *
+     * 规则：
+     * - 没有连接在进行：不留。
+     * - 这次走 WiFi 直连组（[directGroup]）：不留。开热点会停掉车机自己的 WiFi，直连组就建不起来了。
+     * - 这次用车机自带热点（[carHotspot]）：不留。开本地热点会把车主开的那个挤掉。
+     * - 车机主动回连（[reconnect]）要等连上手机的蓝牙控制通道才开：手机不在旁边时不顶掉车机自己的 WiFi。
+     * - 「只用数据线连接」开着、或有线正占着：不留。
+     */
+    fun keepHotspotWarm(
+        connected: Boolean,
+        directGroup: Boolean,
+        carHotspot: Boolean,
+        reconnect: Boolean,
+        phoneSeen: Boolean,
+        wiredOnly: Boolean,
+        wiredActive: Boolean,
+    ): Boolean = connected && !directGroup && !carHotspot &&
+        (!reconnect || phoneSeen) && !wiredOnly && !wiredActive
 }

@@ -43,6 +43,9 @@ enum class AutoHold {
     /** 读不到车机真实的蓝牙地址。 */
     BLUETOOTH_ADDRESS_MISSING,
 
+    /** 外置蓝牙开着，但 USB dongle 还没就绪：暂态，地址会自动来自 dongle，不用车主填。 */
+    EXTERNAL_BT_STARTING,
+
     /** 安卓 10 起没有悬浮窗权限时，手机蓝牙连上时打不开界面，热点也开不了（定位权限只在界面在前台时算数）。 */
     OVERLAY_MISSING,
 
@@ -72,6 +75,8 @@ internal object ReconnectPolicy {
         val hotspotSupported: Boolean = true,
         val identityLoaded: Boolean = true,
         val bluetoothAddressKnown: Boolean = true,
+        /** 外置蓝牙开着但 dongle 还没就绪（暂态）：优先于「地址缺失」显示，别误导车主去填地址。 */
+        val externalBluetoothStarting: Boolean = false,
         val bluetoothOn: Boolean = true,
         val permissionsGranted: Boolean = true,
         /** 用无线连成功过的手机有几台。 */
@@ -86,6 +91,7 @@ internal object ReconnectPolicy {
         c.wiredActive -> AutoHold.WIRED_ACTIVE
         !c.hotspotSupported -> AutoHold.HOTSPOT_UNSUPPORTED
         !c.identityLoaded -> AutoHold.IDENTITY_MISSING
+        c.externalBluetoothStarting -> AutoHold.EXTERNAL_BT_STARTING
         !c.bluetoothAddressKnown -> AutoHold.BLUETOOTH_ADDRESS_MISSING
         !c.bluetoothOn -> AutoHold.BLUETOOTH_OFF
         !c.permissionsGranted -> AutoHold.PERMISSIONS_MISSING

@@ -250,11 +250,15 @@ class WirelessReceiverSession internal constructor(
         phoneName: String,
         nowMillis: Long,
         rememberedChannel: Int? = null,
+        /** 第一次就按加密链路连（外挂 USB 蓝牙实测手机只认加密控制通道；系统蓝牙路径保持原行为）。 */
+        preferSecure: Boolean = false,
     ): List<WirelessOutput> {
         check(!started) { "start 只能调用一次" }
         require(phoneName.isNotBlank()) { "手机名不能为空" }
         val address = BluetoothAddress.format(BluetoothAddress.parse(phoneAddress))
         started = true
+        // 第一次就是加密链路时，标记成「已经用加密链路连过」，握手失败后不再重复加密重连。
+        secureRetried = preferSecure
         reconnect = ReconnectTarget(address, phoneName.toByteArray(Charsets.UTF_8))
         // 上次试出来的通道号：直接先按它连，省掉从 30 往下试的二十来秒。
         fillChannelQueue(rememberedChannel)
@@ -274,7 +278,8 @@ class WirelessReceiverSession internal constructor(
             control = ep
             out.add(
                 WirelessAction.ConnectRfcomm(
-                    ep.id, WirelessChannel.BLUETOOTH_CONTROL, address, NearbySession.BLUETOOTH_SERVICE_UUID, first, secure = first != null,
+                    ep.id, WirelessChannel.BLUETOOTH_CONTROL, address, NearbySession.BLUETOOTH_SERVICE_UUID, first,
+                    secure = preferSecure || first != null,
                 ),
             )
         }

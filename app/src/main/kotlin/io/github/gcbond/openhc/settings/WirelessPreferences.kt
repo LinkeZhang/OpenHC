@@ -119,6 +119,20 @@ class WirelessPreferences(context: Context) {
     /** 最近一次用无线连成功的手机（大写的蓝牙地址）：打开本应用时拨它。 */
     val lastPhone: String? get() = knownPhoneList.lastOrNull()
 
+    /** 删掉一台手机的历史记录（配对列表里删记录时用）。 */
+    @Synchronized
+    fun removePhone(address: String) {
+        val key = address.trim().uppercase()
+        val next = knownPhoneList.filterNot { it.equals(key, ignoreCase = true) }
+        prefs.edit { putString(KEY_KNOWN_PHONES, next.joinToString(",")) }
+    }
+
+    /** 清掉所有历史手机记录（切换蓝牙通道时用）。 */
+    @Synchronized
+    fun forgetKnownPhones() {
+        prefs.edit { remove(KEY_KNOWN_PHONES) }
+    }
+
     /** 记下一台连成功的手机，当作最近那台；最多记 [MAX_KNOWN_PHONES] 台，多了丢掉最早的。返回这台手机是不是第一次记下。 */
     @Synchronized
     fun rememberPhone(address: String): Boolean {

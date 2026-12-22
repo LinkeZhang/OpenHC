@@ -51,6 +51,8 @@
     <string name="wireless_notice_wired_active">有线连接正在进行。先在首页「有线连接」里点「停止」，再用无线连接。</string>
     <string name="wireless_notice_wireless_active">无线连接正在进行。先在首页「无线连接」里点「停止」，再用有线连接。</string>
     <string name="wireless_notice_ended">上次无线连接结束：%1$s</string>
+    <string name="wireless_notice_external_starting">外置蓝牙还没就绪（USB dongle 正在初始化）：地址会自动来自 dongle，不用填写。稍等几秒再点「开始连接」。</string>
+    <string name="wireless_notice_external_failed">外置蓝牙起不来：%1$s。可以试着关掉车机的系统蓝牙、把接收器拔出再插一次，然后重新点「开始连接」。</string>
     <string name="wireless_perm_bluetooth">附近的设备（蓝牙）</string>
     <string name="wireless_perm_nearby_wifi">附近的 WiFi 设备</string>
     <string name="wireless_perm_location">精确位置（开热点要用）</string>

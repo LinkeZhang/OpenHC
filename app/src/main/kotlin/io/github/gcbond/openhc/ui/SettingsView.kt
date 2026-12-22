@@ -78,6 +78,7 @@ private const val RAIL_MIN = 700f
 private enum class SettingsCategory(val label: Int, val glyph: String) {
     PICTURE(R.string.settings_group_picture, Glyphs.Monitor),
     CONNECTION(R.string.settings_group_connection, Glyphs.Wifi),
+    BLUETOOTH(R.string.settings_group_bluetooth, Glyphs.Bluetooth),
     STARTUP(R.string.settings_boot_title, Glyphs.Power),
     AUDIO(R.string.settings_audio, Glyphs.Speaker),
     KEYS(R.string.settings_media_keys, Glyphs.Wheel),
@@ -261,6 +262,7 @@ internal class SettingsView(context: Context) : ScrollView(context) {
     ): View = when (category) {
         SettingsCategory.PICTURE -> pictureGroup(settings, rebuild, compact)
         SettingsCategory.CONNECTION -> connectionGroup(settings, systemBluetoothAddress, onReadCandidates, rebuild, compact)
+        SettingsCategory.BLUETOOTH -> bluetoothGroup(settings, systemBluetoothAddress, onReadCandidates, rebuild)
         SettingsCategory.STARTUP -> bootGroup(settings, rebuild, compact)
         SettingsCategory.AUDIO -> audioGroup(rebuild, compact)
         SettingsCategory.KEYS -> mediaKeyGroup(rebuild)
@@ -488,6 +490,11 @@ internal class SettingsView(context: Context) : ScrollView(context) {
             },
         )
 
+        // 无线方式：车机开热点 / 5 GHz 直连 / 车机自带热点（三选，和 main 一致）。
+        rows += wirelessModeRow(wirelessPrefs, rebuild)
+
+        // 有线连接方式：自动 / 总是 TUN / 总是用户态协议栈（默认自动，保持老行为）。
+        rows += wiredModeRow(rebuild)
 
         // 只用数据线连接。
         rows += switchRow(
@@ -501,17 +508,6 @@ internal class SettingsView(context: Context) : ScrollView(context) {
             rebuild()
         }
 
-        // 用外挂 USB 蓝牙（给内核没有蓝牙子系统的老车机，如安卓 4.4）。
-        rows += switchRow(
-            context = context,
-            title = "用外挂 USB 蓝牙适配器",
-            description = "车机系统蓝牙用不了时（如安卓 4.4 内核没有蓝牙），OpenHC 自己驱动插在 USB 口上的蓝牙适配器。" +
-                "系统蓝牙能用时仍优先用系统的。选完插上适配器，点开始连接即可。",
-            checked = wirelessPrefs.usbBluetooth,
-        ) { value ->
-            wirelessPrefs.usbBluetooth = value
-            rebuild()
-        }
 
         // 首页显示「快速回连」（默认开）。
         rows += switchRow(
@@ -524,19 +520,6 @@ internal class SettingsView(context: Context) : ScrollView(context) {
             rebuild()
         }
 
-        // 车机蓝牙地址。
-        rows += bluetoothAddressRow(settings, systemBluetoothAddress, onReadCandidates, rebuild)
-
-        // 车机主动去连手机（RFCOMM 客户端方向）：车机不让开蓝牙服务端时唯一的连法。
-        rows += reconnectPhoneRow()
-
-        // 补全手机蓝牙配对。
-        rows += settingsRow(
-            context,
-            context.getString(R.string.settings_le_pair),
-            context.getString(R.string.settings_le_pair_hint),
-            actionButton(context, context.getString(R.string.settings_le_pair_value)) { openLePairingDialog() },
-        )
 
         // 插线时不再弹窗。
         rows += switchRow(
@@ -563,13 +546,226 @@ internal class SettingsView(context: Context) : ScrollView(context) {
             rebuild()
         }
 
-        // 有线连接方式：自动 / 总是 TUN / 总是用户态协议栈（默认自动，保持老行为）。
-        rows += wiredModeRow(rebuild)
-
-        // 无线方式：车机开热点 / 5 GHz 直连 / 车机自带热点（三选，和 main 一致）。
-        rows += wirelessModeRow(wirelessPrefs, rebuild)
 
         return settingsGroup(context, context.getString(R.string.settings_group_connection), showTitle = !railMode, rows = rows)
+    }
+
+    // ---------- 蓝牙选项 ----------
+
+    /**
+     * 蓝牙选项：蓝牙适配器（本机/外置）、车机蓝牙地址、车机主动回连、补全手机配对、蓝牙自检。
+     */
+    private fun bluetoothGroup(
+        settings: AppSettings,
+        systemBluetoothAddress: String?,
+        onReadCandidates: () -> List<BluetoothAddressCandidate>,
+        rebuild: () -> Unit,
+    ): View {
+        val wirelessPrefs = WirelessPreferences(context)
+        val rows = mutableListOf<View>()
+
+        // 蓝牙适配器：本机（车机）/ 外置（USB），默认本机。
+        rows += choiceRow(
+            title = "蓝牙适配器",
+            options = listOf("本机（车机）蓝牙", "外置（USB）蓝牙"),
+            selected = if (wirelessPrefs.usbBluetooth) 1 else 0,
+            description = "默认用本机（车机）蓝牙。车机系统蓝牙用不了时（如安卓 4.4 内核没有蓝牙），" +
+                "选外置（USB）蓝牙，由 OpenHC 自己驱动插在 USB 口上的适配器。切换后重新点「开始连接」生效。",
+            onSelect = { index ->
+                val useUsb = index == 1
+                wirelessPrefs.usbBluetooth = useUsb
+                if (useUsb) {
+                    io.github.gcbond.openhc.usb.UsbBluetooth.enable(context) { ok ->
+                        if (!ok) {
+                            Toast.makeText(
+                                context,
+                                io.github.gcbond.openhc.usb.UsbBluetooth.status,
+                                Toast.LENGTH_LONG,
+                            ).show()
+                        }
+                        rebuild()
+                    }
+                } else {
+                    io.github.gcbond.openhc.usb.UsbBluetooth.stop()
+                    rebuild()
+                }
+            },
+        )
+
+        if (wirelessPrefs.usbBluetooth) {
+            // 外置（USB）蓝牙：开启后的状态面板。
+            rows += externalBluetoothPanel(settings, rebuild)
+        } else {
+            // 本机（车机）蓝牙：原来的系统蓝牙设置。
+            rows += settingsRow(
+                context,
+                context.getString(R.string.settings_bluetooth_test),
+                context.getString(R.string.settings_bluetooth_test_summary),
+                actionButton(context, context.getString(R.string.settings_bluetooth_test)) { runBluetoothTest() },
+            )
+            // 车机蓝牙地址。
+            rows += bluetoothAddressRow(settings, systemBluetoothAddress, onReadCandidates, rebuild)
+            // 车机主动去连手机（RFCOMM 客户端方向）：车机不让开蓝牙服务端时唯一的连法。
+            rows += reconnectPhoneRow()
+            // 补全手机蓝牙配对。
+            rows += settingsRow(
+                context,
+                context.getString(R.string.settings_le_pair),
+                context.getString(R.string.settings_le_pair_hint),
+                actionButton(context, context.getString(R.string.settings_le_pair_value)) { openLePairingDialog() },
+            )
+        }
+
+
+        return settingsGroup(context, context.getString(R.string.settings_group_bluetooth), showTitle = !railMode, rows = rows)
+    }
+
+    /**
+     * 外置 USB 蓝牙开启后的状态面板。
+     * 保留我们的「本机/外置」选择，只在选中外置时展开这些交互。
+     */
+    private fun externalBluetoothPanel(settings: AppSettings, rebuild: () -> Unit): View {
+        val rows = mutableListOf<View>()
+        val usb = io.github.gcbond.openhc.usb.UsbBluetooth
+        val running = usb.isReady()
+        val usbName = settings.usbBluetoothName.ifBlank { "OpenHC" }
+
+        // 操作按钮放在蓝牙适配器下方（面板第一行）。
+        rows += externalBluetoothStatusRow(rebuild)
+
+        val nameInput = android.widget.EditText(context).apply {
+            hint = "OpenHC"
+            setText(settings.usbBluetoothName)
+            inputType = android.text.InputType.TYPE_CLASS_TEXT
+            filters = arrayOf(android.text.InputFilter.LengthFilter(32))
+            setSingleLine(true)
+            setTextColor(Palette.Text)
+            setHintTextColor(Palette.Muted)
+            minimumWidth = context.dp(260f)
+        }
+        val nameButtons = context.row().apply {
+            setPadding(0, context.dp(6f), 0, 0)
+            minimumWidth = context.dp(380f)
+        }
+        nameInput.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        nameButtons.addView(nameInput)
+        nameButtons.addView(
+            actionButton(context, "保存") {
+                val typed = nameInput.text.toString().trim()
+                settings.usbBluetoothName = typed
+                val renamed = usb.rename(typed)
+                Toast.makeText(
+                    context,
+                    if (renamed) "已改名为 ${typed.ifEmpty { "OpenHC" }}" else "改名失败（栈未就绪）",
+                    Toast.LENGTH_SHORT,
+                ).show()
+                rebuild()
+            },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                leftMargin = context.dp(8f)
+            },
+        )
+        rows += settingsRow(context, "外置（USB）蓝牙名称", null, nameButtons)
+
+        rows += switchRow(
+            context = context,
+            title = "可被附近的设备发现为“$usbName”",
+            description = if (settings.usbBluetoothDiscoverable) "手机可以在蓝牙设置里搜到接收器" else "接收器不对外广播",
+            checked = settings.usbBluetoothDiscoverable,
+        ) { on ->
+            settings.usbBluetoothDiscoverable = on
+            usb.setDiscoverable(on)
+            rebuild()
+        }
+
+        if (running) {
+            val phones = usb.pairedAddresses(context)
+            if (phones.isEmpty()) {
+                rows += settingsRow(context, "已配对设备", "还没有和这颗接收器配对过的手机")
+            } else {
+                for (address in phones) {
+                    val buttons = context.row()
+                    buttons.addView(actionButton(context, "连接") { dialFromDialog(address) })
+                    buttons.addView(
+                        actionButton(context, "删除", ActionKind.DANGER) {
+                            usb.unpair(context, address)
+                            Toast.makeText(context, "已删除配对和本地密钥：$address", Toast.LENGTH_SHORT).show()
+                            rebuild()
+                        },
+                        LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                            leftMargin = context.dp(8f)
+                        },
+                    )
+                    rows += settingsRow(context, "已配对设备", address, buttons)
+                }
+            }
+        }
+
+        rows += externalBluetoothInfoRows()
+        return context.column().apply { rows.forEach { addView(it) } }
+    }
+
+    /** 外置（USB）蓝牙状态行：状态文字 + 初始化/停止、刷新按钮（放在蓝牙适配器下方）。 */
+    private fun externalBluetoothStatusRow(rebuild: () -> Unit): View {
+        val usb = io.github.gcbond.openhc.usb.UsbBluetooth
+        val running = usb.isReady()
+        val status = if (usb.busy) "正在初始化…" else usb.status
+        val ok = running && !usb.busy
+        val buttons = context.row()
+        buttons.addView(
+            actionButton(
+                context,
+                if (running) "停止" else "初始化",
+                kind = if (running) ActionKind.DANGER else ActionKind.PRIMARY,
+                enabled = !usb.busy,
+            ) {
+                if (running) {
+                    usb.stop()
+                    rebuild()
+                } else {
+                    usb.enable(context) { ok2 ->
+                        if (!ok2) Toast.makeText(context, usb.status, Toast.LENGTH_LONG).show()
+                        rebuild()
+                    }
+                }
+            },
+        )
+        buttons.addView(
+            actionButton(context, "刷新") { rebuild() },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                leftMargin = context.dp(8f)
+            },
+        )
+        return settingsRow(
+            context,
+            "外置（USB）蓝牙状态",
+            status,
+            trailing = buttons,
+            summary = if (ok) null else "还未就绪，当前仍走本机蓝牙",
+        )
+    }
+
+    /** 外置蓝牙展示信息（放面板最后）：状态、接收器、地址、控制器。 */
+    private fun externalBluetoothInfoRows(): List<View> {
+        val usb = io.github.gcbond.openhc.usb.UsbBluetooth
+        val rows = mutableListOf<View>()
+
+        val present = io.github.gcbond.openhc.platform.usbbt.UsbBtDongles.find(context)
+        rows += settingsRow(
+            context,
+            "USB 接收器",
+            usb.dongleText ?: present?.describe() ?: "未找到 USB 蓝牙接收器",
+        )
+        rows += settingsRow(context, "蓝牙地址", usb.bdAddress ?: "未就绪（初始化时自动读取）")
+        usb.info?.let { info ->
+            rows += settingsRow(
+                context,
+                "控制器",
+                "${usb.hciVersionText(info.hciVersion)} / ${usb.manufacturerText(info.manufacturer)} / " +
+                    "ACL ${info.aclMtu}（${info.aclMaxPackets} 包）",
+            )
+        }
+        return rows
     }
 
     /**
@@ -1356,12 +1552,7 @@ internal class SettingsView(context: Context) : ScrollView(context) {
                 io.github.gcbond.openhc.settings.LogExport.share(context)
             },
         )
-        val bluetooth = settingsRow(
-            context,
-            context.getString(R.string.settings_bluetooth_test),
-            context.getString(R.string.settings_bluetooth_test_summary),
-            actionButton(context, context.getString(R.string.settings_bluetooth_test)) { runBluetoothTest() },
-        )
+
         // 日志一直自动记，超过 512 KB 会自动裁掉前面一半；想自己清一遍、从头记一次时用这个。
         val clear = settingsRow(
             context,
@@ -1373,7 +1564,7 @@ internal class SettingsView(context: Context) : ScrollView(context) {
             context,
             context.getString(R.string.settings_group_diagnostic),
             showTitle = !railMode,
-            rows = listOf(enabledRow, view, export, saveAs, share, bluetooth, clear),
+            rows = listOf(enabledRow, view, export, saveAs, share, clear),
         )
     }
 
@@ -1390,28 +1581,144 @@ internal class SettingsView(context: Context) : ScrollView(context) {
     }
 
     /**
-     * 蓝牙能力自检：不开连接、不连手机，直接把「开 RFCOMM 监听」这件事试一遍，看这台车机给不给开。
-     * 安卓 4.4 上失败只有一句 `Error: -1`，所以要一次把几种开法和环境都试出来，结果直接显示给用户看。
+     * 蓝牙能力自检：按「蓝牙适配器」选择走不同逻辑。
+     * - 本机（车机）：不开连接，把 RFCOMM 监听的几种开法各试一遍（原逻辑）。
+     * - 外置（USB）：检查 dongle 是否插着、USB 授权、HCI 接口、兼容性和栈状态。
      */
     private fun runBluetoothTest() {
-        // 开监听、试通道号都要走系统蓝牙服务，最坏情况要几秒，放后台线程，别卡住界面。
+        val useUsb = WirelessPreferences(context).usbBluetooth
         val handler = Handler(Looper.getMainLooper())
         Toast.makeText(context, R.string.settings_bluetooth_test_running, Toast.LENGTH_SHORT).show()
         Thread({
             val result = try {
-                io.github.gcbond.openhc.platform.bluetooth.RfcommListeners.selfTest(context)
+                if (useUsb) {
+                    usbBluetoothSelfTest()
+                } else {
+                    io.github.gcbond.openhc.platform.bluetooth.RfcommListeners.selfTest(context)
+                }
             } catch (e: Exception) {
                 "自检出错：${e.javaClass.simpleName}：${e.message}"
             }
             io.github.gcbond.openhc.settings.DiagnosticLog.log("OpenHC-Wireless", "蓝牙自检：$result")
             handler.post {
                 android.app.AlertDialog.Builder(context)
-                    .setTitle(R.string.settings_bluetooth_test)
+                    .setTitle(if (useUsb) "外置（USB）蓝牙自检" else "本机（车机）蓝牙自检")
                     .setMessage(result)
                     .setPositiveButton(android.R.string.ok, null)
                     .show()
             }
         }, "OpenHC-BluetoothTest").start()
+    }
+
+    /** 「查看已配对列表」：按当前蓝牙适配器选择走内置或外置。 */
+    private fun showPairedList() {
+        if (WirelessPreferences(context).usbBluetooth) showUsbPairedList() else showSystemPairedList()
+    }
+
+    /** 内置蓝牙：读系统已配对设备，删除走 removeBond 并清掉应用里的 known_phones。 */
+    private fun showSystemPairedList() {
+        val adapter = BluetoothStatus.adapter(context)
+        if (adapter == null) {
+            Toast.makeText(context, "这台车机没有蓝牙适配器。", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val devices = try {
+            adapter.bondedDevices?.toList() ?: emptyList()
+        } catch (e: Exception) {
+            Toast.makeText(context, "读取已配对列表失败：${e.message}", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val items = devices.map { device ->
+            val name = try { device.name } catch (e: Exception) { null } ?: "未知设备"
+            Pair(name, device.address)
+        }.sortedBy { it.second }
+        showDeviceListDialog("已配对列表（本机蓝牙）", items) { address ->
+            val device = try {
+                adapter.bondedDevices?.firstOrNull { it.address.equals(address, ignoreCase = true) }
+            } catch (e: Exception) {
+                null
+            }
+            val ok = device != null && removeBond(device)
+            if (ok) {
+                WirelessPreferences(context).removePhone(address)
+                Toast.makeText(context, "已删除配对：$address", Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(context, "删除失败：$address（可能没有系统权限）", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    /** 外置 USB 蓝牙：读外置栈保存的链路密钥列表，删除同时清密钥和 known_phones。 */
+    private fun showUsbPairedList() {
+        val addresses = try {
+            io.github.gcbond.openhc.usb.UsbBluetooth.pairedAddresses(context)
+        } catch (e: Exception) {
+            emptyList()
+        }
+        val items = addresses.map { "外置蓝牙设备" to it }
+        showDeviceListDialog("已配对列表（外置 USB 蓝牙）", items) { address ->
+            io.github.gcbond.openhc.usb.UsbBtLinkKeys(context).remove(address)
+            WirelessPreferences(context).removePhone(address)
+            Toast.makeText(context, "已删除配对和本地密钥：$address", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    /** 通用列表对话框：每行名称/地址 + 删除按钮。删除后关掉重开，刷新列表。 */
+    private fun showDeviceListDialog(title: String, items: List<Pair<String, String>>, onDelete: (String) -> Unit) {
+        if (items.isEmpty()) {
+            Toast.makeText(context, "没有已配对设备。", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val list = context.column()
+        val dialogRef = arrayOfNulls<android.app.AlertDialog>(1)
+        for ((name, address) in items) {
+            list.addView(
+                settingsRow(
+                    context,
+                    name,
+                    address,
+                    actionButton(context, "删除", ActionKind.DANGER) {
+                        onDelete(address)
+                        dialogRef[0]?.dismiss()
+                        showPairedList()
+                    },
+                ),
+            )
+        }
+        val scroll = ScrollView(context).apply {
+            addView(list)
+            setPadding(context.dp(8f), context.dp(4f), context.dp(8f), context.dp(4f))
+        }
+        dialogRef[0] = android.app.AlertDialog.Builder(context)
+            .setTitle(title)
+            .setView(scroll)
+            .setPositiveButton(android.R.string.ok, null)
+            .show()
+    }
+
+    /** 反射调用 BluetoothDevice.removeBond（Android 4.x 上是隐藏 API）。 */
+    private fun removeBond(device: android.bluetooth.BluetoothDevice): Boolean = try {
+        (device.javaClass.getMethod("removeBond").invoke(device) as? Boolean) == true
+    } catch (e: Exception) {
+        false
+    }
+
+    /** 外置 USB 蓝牙自检：直接读外置栈的运行状态。 */
+    private fun usbBluetoothSelfTest(): String {
+        val sb = StringBuilder()
+        sb.append("状态：").append(io.github.gcbond.openhc.usb.UsbBluetooth.status)
+        io.github.gcbond.openhc.usb.UsbBluetooth.dongleText?.let { sb.append("\nDongle：").append(it) }
+        io.github.gcbond.openhc.usb.UsbBluetooth.bdAddress?.let { sb.append("\n本机地址：").append(it) }
+        io.github.gcbond.openhc.usb.UsbBluetooth.info?.let { info ->
+            sb.append("\nHCI：").append(info.hciVersion).append("（修订 ").append(info.hciRevision).append("）")
+            sb.append("，LMP：").append(info.lmpVersion)
+            sb.append("，厂商：").append(info.manufacturer)
+            sb.append("\nACL MTU：").append(info.aclMtu)
+            sb.append("（最多 ").append(info.aclMaxPackets).append(" 包）")
+        }
+        sb.append("\n就绪：").append(if (io.github.gcbond.openhc.usb.UsbBluetooth.isReady()) "是" else "否")
+        sb.append("\n已配对：").append(io.github.gcbond.openhc.usb.UsbBluetooth.pairedAddresses(context).size).append(" 台")
+        return sb.toString()
     }
 
     /** 「导出日志」：直接写到固定的 /sdcard/OpenHC/，不弹任何界面。 */

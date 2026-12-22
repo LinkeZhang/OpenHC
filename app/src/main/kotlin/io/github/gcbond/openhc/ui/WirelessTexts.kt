@@ -78,6 +78,8 @@ internal fun wirelessNoticeText(context: Context, notice: WirelessNotice): Strin
     WirelessNotice.IdentityMissing -> context.getString(R.string.notice_identity_missing)
     is WirelessNotice.IdentityInvalid -> context.getString(R.string.notice_identity_invalid, notice.reason)
     WirelessNotice.BluetoothAddressMissing -> context.getString(R.string.wireless_notice_bt_address)
+    WirelessNotice.ExternalBluetoothStarting -> context.getString(R.string.wireless_notice_external_starting)
+    is WirelessNotice.ExternalBluetoothFailed -> context.getString(R.string.wireless_notice_external_failed, notice.reason)
     WirelessNotice.BluetoothUnsupported -> context.getString(R.string.wireless_notice_bt_unsupported)
     WirelessNotice.BluetoothOff -> context.getString(R.string.wireless_notice_bt_off)
     WirelessNotice.HotspotUnsupported -> context.getString(R.string.wireless_notice_hotspot_unsupported)
@@ -182,6 +184,7 @@ internal fun wirelessAutoHoldText(context: Context, hold: AutoHold): String? = w
     AutoHold.PERMISSIONS_MISSING -> context.getString(R.string.wireless_auto_hold_permissions)
     AutoHold.ADVERTISING_UNSUPPORTED -> context.getString(R.string.wireless_auto_hold_unsupported)
     AutoHold.BLUETOOTH_ADDRESS_MISSING -> context.getString(R.string.wireless_auto_hold_address)
+    AutoHold.EXTERNAL_BT_STARTING -> context.getString(R.string.wireless_auto_hold_external_starting)
     AutoHold.FOREGROUND_UNAVAILABLE -> context.getString(R.string.wireless_auto_hold_foreground)
     AutoHold.START_FAILED -> context.getString(R.string.wireless_auto_hold_failed)
 }

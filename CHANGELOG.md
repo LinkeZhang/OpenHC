@@ -1,5 +1,39 @@
 # 更新记录
 
+## 0.4.0-android4（326）
+
+本版把 0.3.9 的中转模式（relay）合并进安卓 4 分支，并把外置 USB 蓝牙整套切换为参考实现
+[hollisafk/OpenHC-android4-usbbt](https://github.com/hollisafk/OpenHC-android4-usbbt) 的移植版。
+
+### 外置 USB 蓝牙（重点）
+
+- **完整移植参考实现**：`platform/usbbt`（UsbBtDongle / UsbBtController / UsbBtHost / HciProtocol /
+  UsbHciTransport / L2capLayer / RfcommLayer / SdpServer / SdpClient / SdpProtocol / AttGattServer）和
+  `app/usb`（UsbBluetooth / ExternalBluetoothBootstrap / UsbBtLinkKeys）均按参考版本落地；原来的自研
+  `platform/bluetooth/usb` 栈和 `UsbBluetoothHub` 已移除。
+- **适配型号**：外置蓝牙适配 **CSR8510 A10**；**不支持广播的山寨版 CSR8510 A10 也实测能够正常使用**。
+- **扫码连接**：修复 SDP 服务记录和 RFCOMM 握手（PN 的 frame_type/convergence、MSC 命令与响应、
+  信用流控）；手机在 SDP 后会正常发起 RFCOMM，PN 后会发 SABM 建数据链路，不再出现「复用器建立后卡住」。
+- **快速回连**：车机主动拨手机时首次即走加密链路；RFCOMM 客户端在 DLC 建立后主动补齐 MSC 命令和响应
+  （AOSP 手机端需要收到两者才会放开端口发送数据）；外置 dongle 模式通过 HCI 广播唤醒手机。
+- **设置页「蓝牙选项」**：保留「本机（车机）蓝牙 / 外置（USB）蓝牙」二选一；外置模式提供
+  外置（USB）蓝牙状态、初始化/停止/刷新、外置（USB）蓝牙名称、可被发现、已配对设备（连接/删除，
+  删除时同时删除链路密钥和应用内 known_phones）、USB 接收器/蓝牙地址/控制器信息。
+- **首页行为**：点「开始连接」只显示扫码二维码，不再自动拨最近手机；首次启动/回到前台仍会触发
+  快速回连，手动「快速回连」按钮保持可用。
+- **外置蓝牙维护**：插拔 dongle 自动拉起/停止；启动时按设置自动初始化；dongle 就绪后补一次首次
+  启动的快速回连。
+
+### 中转模式（relay，合并自 phone-relay 0.3.9）
+
+- 中转端只转发音视频、本机不投屏；接收端按渠道分播放器；有线中转支持多网卡和记忆中转 IP。
+- 合并后版本号统一为 **0.4.0-android4（326）**。
+
+### 其他
+
+- 修复设置页外置蓝牙状态/名称/可发现/配对设备等交互，蓝牙图标改为标准蓝牙线稿。
+- 保留 0.3.x 的低版本兼容（安卓 4.1～4.3 接口适配、低版本热点反射、有线用户态 TCP、蓝牙地址多路探测等）。
+
 ## 0.3.8-android4（325）
 
 外挂 USB 蓝牙：给安卓 4.4 这类**内核里根本没有蓝牙子系统**的车机补一条无线连接的路。

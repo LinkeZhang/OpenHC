@@ -7,28 +7,18 @@
 > **只在比亚迪车机上开发和调试。** 作者只有一台比亚迪车机和一部纯血鸿蒙的华为手机，所有功能只在这套组合上测试过。
 > 其他品牌的车机，或非纯血鸿蒙的手机上出的问题，作者没有设备，无法复现和修复；欢迎有能力的朋友自己调试，提交修复。
 
-## 这个分支：0.3.3-android4（安卓 4.1 起）
+## 这个分支：0.4.0-android4（安卓 4.1 起）
 
-主线（main）是上游最新版 + 安卓 6.0 适配（`0.3.3-android6`，minSdk 23）。本分支是**安卓 4.1～7.x 车机的独立线**（minSdk 16），
-已经跟上主线的协议与音频实现（上游 0.3.0 的投屏协商宽容化、`ControlChannelAudio`、UDP 回退、无线垫底缓冲等），
-另外多了低版本热点反射（`setWifiApEnabled`）、蓝牙地址多路探测、车机主动回连（含首次配对连接码）、诊断日志导出，
-以及**安卓 4.1～4.3 的接口兼容适配**：4.2（API 17）车机上点「开始连接」原来会直接闪退，根因是两处用了 4.4（API 19）
-才有的 JDK 类/方法——二维码编码用的 `java.nio.charset.StandardCharsets`（zxing 3.5.x 在类初始化时就碰它，已降到 3.4.1），
-以及 AES-GCM 认证用的 `GCMParameterSpec` 和 `Cipher.updateAAD`（改用 BouncyCastle 的 `GCMBlockCipher`，纯 Java、
-只用 API 1 的接口，密文格式不变）。同时把 animalsniffer 的签名档从 API 23 降到 API 16 跟 `minSdk` 对齐，
-以后再用到 4.1～4.3 没有的接口，构建期就会报 `Undefined reference`，不会再等到实车点上才崩。
-主线合并上游 0.3.0 之后新增的「手机当场拒绝回连不再干等」「插线优先」「设置改动回首页提醒」「德赛西威车机蓝牙地址属性」
-也一并搬过来了；界面重做（主线用 Compose）和要经车机网络 ADB 的「自动打开车机热点」「投屏时暂停车机搜 WiFi」没有搬。
+主线（main）是上游最新版 + 安卓 6.0 适配（`0.3.9-android6`，minSdk 23）。本分支是**安卓 4.1～7.x 车机的独立线**（minSdk 16）。
 
-这一版换掉了有线连接的底层：原来要建 TUN 网卡让内核转发手机的流量，得先拿到 VPN 授权，而不少老车机（定制 ROM）
-没有可用的 `VpnService`、授权框也弹不出来，有线就卡在这一步（想用 adb 给网卡配地址也不行，普通应用拿不到
-`CAP_NET_ADMIN`，`ip addr add`/`ifconfig`/`ndc` 全是 `Operation not permitted`）。现在自己实现 TCP，
-直接从 USB 网卡的数据口收发以太网帧，ARP、IPv4、TCP 全在应用进程里跑完，不碰内核网络栈，因此不需要 TUN、
-不需要 VPN 授权、不需要任何特权；没有 VPN 授权时自动走这条路，有授权时照旧走 TUN。
-同时修好了这条路上的几个问题：安卓 4.x 上数据口备用设置取错（`getAlternateSetting` 是 API 21 才有的，
-低版本原来写死成 0，正好是那个没有端点的设置，导致 `bulkTransfer` 一直立刻返回 -1）、断链判定太急
-（0.5 秒就判死，现在要次数、持续时长、启动宽限三个条件，判死前还会先抢一次被别的进程占走的 USB 接口）、
-端口 0 让协议线程崩溃、以及 UDP 数据报没交给会话导致连上没有声音。
+0.4.0 主要变化：
+
+- **合并 0.3.9 中转模式（relay）**：中转端只转发音视频、本机不投屏；接收端按渠道分播放器，有线中转支持多网卡和记忆中转 IP。
+- **外置 USB 蓝牙**：整套用户态蓝牙栈（`platform/usbbt`、`app/usb`）从 [hollisafk/OpenHC-android4-usbbt](https://github.com/hollisafk/OpenHC-android4-usbbt) 移植；适配 **CSR8510 A10**，**不支持广播的山寨版 CSR8510 A10 也实测能够正常使用**。
+- **蓝牙选项**：设置页新增「蓝牙选项」，「本机（车机）蓝牙 / 外置（USB）蓝牙」二选一。外置模式提供外置（USB）蓝牙状态、初始化/停止/刷新、外置（USB）蓝牙名称、可被发现、已配对设备（连接/删除；删除时同时清链路密钥和应用内 known_phones）。
+- **扫码与快速回连**：修复扫码时 SDP / RFCOMM 握手（PN、MSC、加密链路），支持断开后重连和车机主动快速回连；快速回连在 dongle 上通过 HCI 广播唤醒手机。
+- 保留 0.3.x 的低版本兼容：安卓 4.1～4.3 接口适配、低版本热点反射、有线用户态 TCP、蓝牙地址多路探测等。
+
 详见[更新记录](CHANGELOG.md)。
 
 ## 适用范围
@@ -61,6 +51,8 @@
 ## 状态
 
 有线、无线投屏和自动连接手机已在一台比亚迪安卓 10 车机和一部纯血鸿蒙的华为手机上验证（适配范围见页首说明）。
+
+0.4.0 的外置 USB 蓝牙已在 **rk3399 / Android 7.1.2** 车机上用 **CSR8510 A10** 验证扫码连接、断开重连和快速回连；**山寨版 CSR8510 A10（不支持广播）也实测能够正常使用**。内置蓝牙路径沿用原分支逻辑。
 
 已知限制：
 
@@ -99,6 +91,7 @@
 
 ## 致谢
 
+- **[hollisafk/OpenHC-android4-usbbt](https://github.com/hollisafk/OpenHC-android4-usbbt)**（作者 [hollisafk](https://github.com/hollisafk)）：本版的 USB 外置蓝牙实现（`platform/usbbt`、`app/usb`）完整移植自这个分支，感谢作者的开源实现和实车验证经验。
 - **[DiPlay](https://github.com/shihabal3amri/DiPlay)**（作者 [shihabal3amri](https://github.com/shihabal3amri)）：安卓车机上的开源 CarPlay 接收端。
   OpenHC 的很多思路和做法参考了它。感谢作者的开源分享。
 - **OpenHarmony security_device_auth**：配对认证部分的代码移植自它（Apache-2.0）。

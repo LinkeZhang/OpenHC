@@ -11,6 +11,8 @@ import io.github.gcbond.openhc.settings.CrashHandler
 import io.github.gcbond.openhc.settings.DiagnosticLog
 import io.github.gcbond.openhc.startup.BootStart
 import io.github.gcbond.openhc.startup.ProjectionSurfacer
+import io.github.gcbond.openhc.usb.ExternalBluetoothBootstrap
+import io.github.gcbond.openhc.usb.UsbBluetooth
 import io.github.gcbond.openhc.wireless.LePairingNames
 import io.github.gcbond.openhc.wireless.WirelessController
 
@@ -41,6 +43,8 @@ class OpenHcApp : Application() {
             phoneOnCable = { BootStart.phonePlugged(this) },
         ).also { controller ->
             controller.addHostListener { surfacer.onStateChanged() }
+            // 控制器创建时 dongle 可能已经就绪（进程启动期间初始化完了）：补一次自动回连。
+            if (UsbBluetooth.isReady()) controller.onExternalBluetoothReady()
         }
     }
 
@@ -80,6 +84,10 @@ class OpenHcApp : Application() {
         }
         // 「补全手机蓝牙配对」上次没改回去的车机蓝牙名称（进程中途没了）：现在改回去，蓝牙关着就等它打开。
         LePairingNames.restoreIfNeeded(this, "应用启动")
+        // 外置 USB 蓝牙：监听插拔、开机后按设置自动拉起外置蓝牙栈。
+        ExternalBluetoothBootstrap.install(this)
+        // dongle 初始化完成后通知无线层恢复「首次启动自动快速回连」。
+        UsbBluetooth.readyListener = { wirelessIfCreated?.onExternalBluetoothReady() }
     }
 
     /**
