@@ -5,11 +5,14 @@ import android.os.Handler
 import android.os.Looper
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Row
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -69,56 +72,76 @@ internal fun DiagnosticsSettingsSection() {
     }
 
     SettingsGroup(stringResource(R.string.settings_group_diagnostics)) {
+        // 诊断日志统一开关：关掉后不再往文件里写（排查问题时再打开）。
+        var logging by remember { mutableStateOf(LogRecorder.isEnabled()) }
+        SwitchRow(
+            title = "记录诊断日志",
+            checked = logging,
+            description = "关闭后不再往文件里写诊断日志（省存储和一点性能）；需要排查问题时再打开。",
+            onCheckedChange = { on ->
+                logging = on
+                LogRecorder.setEnabled(context, on)
+            },
+        )
         LogViewRow()
 
         GroupRow(spacing = 8.dp) {
-            RowHeader(
-                stringResource(R.string.settings_diag_export),
-                stringResource(R.string.settings_diag_export_hint),
-                summary = stringResource(R.string.settings_diag_export_summary),
-            )
-            ActionButton(
-                text = stringResource(if (busy) R.string.settings_diag_exporting else R.string.settings_diag_export_button),
-                enabled = !busy,
-                onClick = {
-                    val app = context.applicationContext
-                    background({ note = it }) {
-                        when (val result = DiagnosticsExport.export(app)) {
-                            is DiagnosticsExport.Result.Saved ->
-                                app.getString(R.string.settings_diag_saved, result.location) to false
-                            is DiagnosticsExport.Result.Failed ->
-                                app.getString(R.string.settings_diag_failed, result.reason) to true
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                RowHeader(
+                    stringResource(R.string.settings_diag_export),
+                    stringResource(R.string.settings_diag_export_hint),
+                    modifier = Modifier.weight(1f),
+                    summary = stringResource(R.string.settings_diag_export_summary),
+                )
+                ActionButton(
+                    text = stringResource(if (busy) R.string.settings_diag_exporting else R.string.settings_diag_export_button),
+                    enabled = !busy,
+                    onClick = {
+                        val app = context.applicationContext
+                        background({ note = it }) {
+                            when (val result = DiagnosticsExport.export(app)) {
+                                is DiagnosticsExport.Result.Saved ->
+                                    app.getString(R.string.settings_diag_saved, result.location) to false
+                                is DiagnosticsExport.Result.Failed ->
+                                    app.getString(R.string.settings_diag_failed, result.reason) to true
+                            }
                         }
-                    }
-                },
-            )
+                    },
+                )
+            }
             note?.let { (text, warn) -> RowNote(text, warn) }
         }
 
         GroupRow(spacing = 8.dp) {
-            RowHeader(stringResource(R.string.settings_diag_save_as), stringResource(R.string.settings_diag_save_as_hint))
-            ActionButton(
-                text = stringResource(R.string.settings_diag_save_as),
-                enabled = !busy,
-                onClick = {
-                    // 系统有「另存为」界面就让用户自己挑目录；没有（老车机常被 ROM 裁掉）就改用
-                    // 应用自己的目录列表，把能写的位置列出来让车主挑。两种情况都不偷偷改写到固定目录。
-                    if (LogExport.hasChosenFolderUi(context)) {
-                        val intent = LogExport.saveIntent()
-                        if (intent != null) {
-                            note = null
-                            saveAs.launch(intent)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                RowHeader(
+                    stringResource(R.string.settings_diag_save_as),
+                    stringResource(R.string.settings_diag_save_as_hint),
+                    modifier = Modifier.weight(1f),
+                )
+                ActionButton(
+                    text = stringResource(R.string.settings_diag_save_as),
+                    enabled = !busy,
+                    onClick = {
+                        // 系统有「另存为」界面就让用户自己挑目录；没有（老车机常被 ROM 裁掉）就改用
+                        // 应用自己的目录列表，把能写的位置列出来让车主挑。两种情况都不偷偷改写到固定目录。
+                        if (LogExport.hasChosenFolderUi(context)) {
+                            val intent = LogExport.saveIntent()
+                            if (intent != null) {
+                                note = null
+                                saveAs.launch(intent)
+                                return@ActionButton
+                            }
+                        }
+                        val volumes = LogExport.writableVolumes(context)
+                        if (volumes.isEmpty()) {
+                            note = context.getString(R.string.settings_log_save_as_unavailable) to true
                             return@ActionButton
                         }
-                    }
-                    val volumes = LogExport.writableVolumes(context)
-                    if (volumes.isEmpty()) {
-                        note = context.getString(R.string.settings_log_save_as_unavailable) to true
-                        return@ActionButton
-                    }
-                    folderPicker = volumes
-                },
-            )
+                        folderPicker = volumes
+                    },
+                )
+            }
             folderPicker?.let { volumes ->
                 for (volume in volumes) {
                     ActionButton(
@@ -141,41 +164,53 @@ internal fun DiagnosticsSettingsSection() {
         }
 
         GroupRow(spacing = 8.dp) {
-            RowHeader(stringResource(R.string.settings_diag_share), stringResource(R.string.settings_diag_share_hint))
-            ActionButton(
-                text = stringResource(R.string.settings_diag_share),
-                enabled = !busy,
-                onClick = {
-                    val app = context.applicationContext
-                    background({ note = it }) {
-                        if (LogExport.share(app)) {
-                            app.getString(R.string.settings_diag_share) to false
-                        } else {
-                            app.getString(R.string.log_share_failed) to true
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                RowHeader(
+                    stringResource(R.string.settings_diag_share),
+                    stringResource(R.string.settings_diag_share_hint),
+                    modifier = Modifier.weight(1f),
+                )
+                ActionButton(
+                    text = stringResource(R.string.settings_diag_share),
+                    enabled = !busy,
+                    onClick = {
+                        val app = context.applicationContext
+                        background({ note = it }) {
+                            if (LogExport.share(app)) {
+                                app.getString(R.string.settings_diag_share) to false
+                            } else {
+                                app.getString(R.string.log_share_failed) to true
+                            }
                         }
-                    }
-                },
-            )
+                    },
+                )
+            }
         }
 
         // 清空日志：日志一直自动记（超过上限会自动清），想自己清一遍时用这个。
         GroupRow(spacing = 8.dp) {
-            RowHeader(stringResource(R.string.settings_diag_clear), stringResource(R.string.settings_diag_clear_hint))
-            ActionButton(
-                text = stringResource(R.string.settings_diag_clear_button),
-                enabled = !busy,
-                onClick = {
-                    background({ clearNote = it }) {
-                        val freed = LogRecorder.clear()
-                        val text = if (freed <= 0) {
-                            context.getString(R.string.settings_diag_clear_empty)
-                        } else {
-                            context.getString(R.string.settings_diag_cleared, freed / 1024)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                RowHeader(
+                    stringResource(R.string.settings_diag_clear),
+                    stringResource(R.string.settings_diag_clear_hint),
+                    modifier = Modifier.weight(1f),
+                )
+                ActionButton(
+                    text = stringResource(R.string.settings_diag_clear_button),
+                    enabled = !busy,
+                    onClick = {
+                        background({ clearNote = it }) {
+                            val freed = LogRecorder.clear()
+                            val text = if (freed <= 0) {
+                                context.getString(R.string.settings_diag_clear_empty)
+                            } else {
+                                context.getString(R.string.settings_diag_cleared, freed / 1024)
+                            }
+                            text to false
                         }
-                        text to false
-                    }
-                },
-            )
+                    },
+                )
+            }
             clearNote?.let { (text, warn) -> RowNote(text, warn) }
         }
     }

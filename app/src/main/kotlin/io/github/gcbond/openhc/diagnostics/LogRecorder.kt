@@ -39,6 +39,22 @@ import kotlin.concurrent.withLock
  */
 internal object LogRecorder {
     private const val TAG = "OpenHC-Diag"
+    private const val PREFS = "diagnostics"
+    private const val KEY_ENABLED = "log_enabled"
+
+    /**
+     * 诊断日志总开关（设置 → 诊断）。
+     * 关掉后不再往文件里写任何日志，也不读系统 logcat；排查问题时再打开。
+     */
+    @Volatile
+    private var enabled = true
+
+    fun isEnabled(): Boolean = enabled
+
+    fun setEnabled(context: Context, value: Boolean) {
+        enabled = value
+        context.getSharedPreferences(PREFS, 0).edit().putBoolean(KEY_ENABLED, value).apply()
+    }
     const val DIR = "diagnostics"
     const val CURRENT = "log.txt"
     const val PREVIOUS = "log.1.txt"
@@ -78,6 +94,7 @@ internal object LogRecorder {
 
     /** 开始记（应用启动时调一次；再调不做什么）。 */
     fun start(context: Context) {
+        enabled = context.getSharedPreferences(PREFS, 0).getBoolean(KEY_ENABLED, true)
         synchronized(fileLock) {
             if (dir != null) return
             dir = File(context.filesDir, DIR).apply { mkdirs() }
@@ -143,12 +160,14 @@ internal object LogRecorder {
 
     /** 在打日志的线程上调：只排队，不碰文件。 */
     private fun enqueue(priority: Int, tag: String, message: String, error: Throwable?) {
+        if (!enabled) return
         val stack = error?.stackTraceToString()
         val lines = DiagnosticsReport.ownLines(now(), pid, Process.myTid(), priority, tag, message, stack)
         enqueueLines(lines)
     }
 
     private fun enqueueLines(lines: List<String>) {
+        if (!enabled) return
         queueLock.withLock {
             if (queued.size + lines.size > MAX_QUEUED_LINES) {
                 dropped += lines.size
