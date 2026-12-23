@@ -17,6 +17,7 @@
 - **外置 USB 蓝牙**：整套用户态蓝牙栈（`platform/usbbt`、`app/usb`）从 [hollisafk/OpenHC-android4-usbbt](https://github.com/hollisafk/OpenHC-android4-usbbt) 移植；适配 **CSR8510 A10**，**不支持广播的山寨版 CSR8510 A10 也实测能够正常使用**。
 - **蓝牙选项**：设置页新增「蓝牙选项」，「本机（车机）蓝牙 / 外置（USB）蓝牙」二选一。外置模式提供外置（USB）蓝牙状态、初始化/停止/刷新、外置（USB）蓝牙名称、可被发现、已配对设备（连接/删除；删除时同时清链路密钥和应用内 known_phones）。
 - **扫码与快速回连**：修复扫码时 SDP / RFCOMM 握手（PN、MSC、加密链路），支持断开后重连和车机主动快速回连；快速回连在 dongle 上通过 HCI 广播唤醒手机。
+- **Android 4.2 兼容**：修复点击「外置（USB）蓝牙」闪退（`UsbDeviceConnection.setInterface` 是 API 21 才有的接口，低版本跳过）。
 - 保留 0.3.x 的低版本兼容：安卓 4.1～4.3 接口适配、低版本热点反射、有线用户态 TCP、蓝牙地址多路探测等。
 
 详见[更新记录](CHANGELOG.md)。

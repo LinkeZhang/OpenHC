@@ -1,6 +1,7 @@
 package io.github.gcbond.openhc.platform.usbbt
 
 import android.hardware.usb.UsbDeviceConnection
+import android.os.Build
 import android.util.Log
 
 /**
@@ -85,10 +86,15 @@ class UsbHciTransport(
             log("强夺失败，普通 claim 成功：内核可能没绑这个设备")
         }
         // 有些 dongle 要显式切到 altsetting 0 才会开始出数据；失败不影响后续。
-        try {
-            connection.setInterface(iface)
-        } catch (e: RuntimeException) {
-            log("setInterface 失败（不影响）：${e.javaClass.simpleName}")
+        // setInterface 是 API 21 才有的：安卓 4.2（API 17）上直接调用会抛 NoSuchMethodError，
+        // 它不是 RuntimeException，原来的 catch 接不住，点「外置 USB 蓝牙」初始化时会把进程带崩。
+        // 低版本默认就是 altsetting 0，跳过即可。
+        if (Build.VERSION.SDK_INT >= 21) {
+            try {
+                connection.setInterface(iface)
+            } catch (e: RuntimeException) {
+                log("setInterface 失败（不影响）：${e.javaClass.simpleName}")
+            }
         }
         return true
     }
