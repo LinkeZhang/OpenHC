@@ -66,6 +66,10 @@
     <string name="wireless_end_reconnect_pairing">这台手机不认这台车机了（可能在手机上删了这辆车），请点「开始连接」重新配对。</string>
     <string name="wireless_end_internal">内部错误（%1$s）</string>
 
+    <!-- 外置 USB 蓝牙 -->
+    <string name="wireless_notice_external_starting">外置蓝牙还没就绪（USB dongle 正在初始化）：地址会自动来自 dongle，不用填写。稍等几秒再点「开始连接」。</string>
+    <string name="wireless_notice_external_failed">外置蓝牙起不来：%1$s。可以试着关掉车机的系统蓝牙、把接收器拔出再插一次，然后重新点「开始连接」。</string>
+
     <!-- 通知 -->
     <string name="wireless_notification_waiting">OpenHC 无线连接</string>
     <string name="wireless_notification_scan_text">请用手机扫描车机屏幕上的二维码</string>

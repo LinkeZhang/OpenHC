@@ -682,14 +682,16 @@ internal fun ValueRow(
     monospace: Boolean = false,
     note: String? = null,
     summary: String? = null,
-    onClick: () -> Unit,
+    /** 只展示的信息行（状态、设备信息）传 false：去掉右侧箭头，也不可点击。 */
+    showChevron: Boolean = true,
+    onClick: () -> Unit = {},
 ) {
     val compact = LocalCompact.current
     Row(
         Modifier
             .fillMaxWidth()
             .groupDivider()
-            .clickable(role = Role.Button, onClick = onClick)
+            .then(if (showChevron) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier)
             .rowPadding(compact),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -701,7 +703,9 @@ internal fun ValueRow(
             maxLines = 1,
             modifier = Modifier.padding(start = 16.dp),
         )
-        Icon(Glyphs.Chevron, contentDescription = null, tint = Palette.Muted, modifier = Modifier.padding(start = 6.dp).size(20.dp))
+        if (showChevron) {
+            Icon(Glyphs.Chevron, contentDescription = null, tint = Palette.Muted, modifier = Modifier.padding(start = 6.dp).size(20.dp))
+        }
     }
 }
 

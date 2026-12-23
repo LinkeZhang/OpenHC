@@ -20,8 +20,13 @@ import java.util.UUID
  */
 
 internal interface WirelessLayers {
-    /** 蓝牙控制通道连上时创建：手机连上来的车机是应答方，车机主动回连时 [initiator] 为 true。 */
-    fun bluetoothNearby(initiator: Boolean): BluetoothNearbyLayer
+    /**
+     * 蓝牙控制通道连上时创建：手机连上来的车机是应答方，车机主动回连时 [initiator] 为 true。
+     *
+     * [pinCode] 是屏幕和二维码里的 6 位连接码；握手第一帧的 connectId 必须回这个值，
+     * 手机才认这是它刚扫的那台车机（实测原生车机就是这么发的）。
+     */
+    fun bluetoothNearby(initiator: Boolean, pinCode: String): BluetoothNearbyLayer
 
     /** 手机连上认证子通道时创建；[pinCode] 是二维码和屏幕上的连接码。 */
     fun auth(pinCode: String): AuthLayer
@@ -85,10 +90,11 @@ internal class ProductionWirelessLayers(
     private val audio: AudioStreamListener = AudioStreamListener.NONE,
     private val mic: MicStreamListener = MicStreamListener.NONE,
 ) : WirelessLayers {
-    override fun bluetoothNearby(initiator: Boolean): BluetoothNearbyLayer = BluetoothNearbyAdapter(
+    override fun bluetoothNearby(initiator: Boolean, pinCode: String): BluetoothNearbyLayer = BluetoothNearbyAdapter(
         NearbySession(
             config.identity.host, config.identity.nearbyKeys, config.bluetoothAddress, config.random,
             NearbyLink.BLUETOOTH, initiator,
+            connectId = pinCode.takeIf { it.length == 6 && it.all { c -> c in '0'..'9' } },
         ),
     )
 

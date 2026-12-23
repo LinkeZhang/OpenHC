@@ -59,6 +59,16 @@ class MessagesTest {
         assertFailsWith<IllegalArgumentException> { ChannelManagement.connectIdValue(1_000_000) }
     }
 
+    /** 界面连接码可能带前导零，必须按文本原样编码，不能被 Int 吃掉。 */
+    @Test
+    fun connectIdTextKeepsLeadingZeros() {
+        assertEquals("092659", String(ChannelManagement.connectIdValue("092659")))
+        assertEquals("000001", String(ChannelManagement.connectIdValue("000001")))
+        assertFailsWith<IllegalArgumentException> { ChannelManagement.connectIdValue("92659") }
+        assertFailsWith<IllegalArgumentException> { ChannelManagement.connectIdValue("9265900") }
+        assertFailsWith<IllegalArgumentException> { ChannelManagement.connectIdValue("09265a") }
+    }
+
     @Test
     fun socketRequestMatchesReference() {
         val item = Tlv.parseAll(hex(Vectors.PAYLOAD_AUTH_REQ)).single()

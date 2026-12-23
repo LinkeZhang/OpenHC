@@ -14,4 +14,15 @@
     <usb-device vendor-id="13211" product-id="4222" />
     <usb-device vendor-id="13211" product-id="4223" />
     <usb-device vendor-id="13211" product-id="20480" />
+
+    <!--
+        外挂 USB 蓝牙适配器：插上就把应用拉起来，省得车主自己去点图标。
+        这里只列蓝牙专用厂商号，不写产品号（同一家的 dongle 产品号很杂）。
+        0x0A12=2578 CSR（CSR8510 A10 等）、0x0BDA=3034 Realtek、0x0A5C=2652 Broadcom、
+        0x0489=1161 Foxconn/MTK 方案（MT7961 那类）。
+    -->
+    <usb-device vendor-id="2578" />
+    <usb-device vendor-id="3034" />
+    <usb-device vendor-id="2652" />
+    <usb-device vendor-id="1161" />
 </resources>

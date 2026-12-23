@@ -31,6 +31,7 @@
     <string name="wireless_auto_hold_no_known">还没有用无线连过的手机：点「开始连接」扫码连一次，以后上车就会自动连上。</string>
     <string name="wireless_auto_hold_overlay">自动连接还差悬浮窗权限，在「设置 → 启动」里打开。</string>
     <string name="wireless_auto_hold_ui_not_shown">手机蓝牙连上了，但没能自动打开 OpenHC（多半缺悬浮窗权限，或被车机系统拦了），这次没有连。</string>
+    <string name="wireless_auto_hold_external_starting">外置蓝牙还没就绪（USB dongle 正在初始化），就绪后自动恢复等手机回连。</string>
 
     <!-- 设置页 -->
     <string name="settings_wireless_wired_only">只用数据线连接</string>

@@ -128,6 +128,13 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         CarHome.attach(this)
+        // 外置 USB 蓝牙：应用回到前台时如果开着但还没起来，自动初始化（首次会弹 USB 权限框）。
+        // 参考安卓4：车主不用每次进设置页点「初始化」。
+        if (AppSettings(this).externalBluetooth && !io.github.gcbond.openhc.usb.UsbBluetooth.isReady() &&
+            !io.github.gcbond.openhc.usb.UsbBluetooth.busy
+        ) {
+            io.github.gcbond.openhc.usb.UsbBluetooth.enable(this)
+        }
         // 记下底部导航栏的实际高度（不管此刻显不显示），「全屏显示」关时按它让出画面、算声明尺寸。
         window.decorView.post {
             val insets = androidx.core.view.ViewCompat.getRootWindowInsets(window.decorView) ?: return@post

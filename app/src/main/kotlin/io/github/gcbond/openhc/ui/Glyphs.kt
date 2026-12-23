@@ -46,6 +46,8 @@ internal object Glyphs {
         )
     }
     val Document by lazy { stroke("document", "M14 2H6v20h12V6z M14 2v4h4 M8 13h8 M8 17h5") }
+    /** 蓝牙：一个简笔的蓝牙符号。 */
+    val Bluetooth by lazy { stroke("bluetooth", "M6.5 6.5L17.5 17.5L12 23V1L17.5 6.5L6.5 17.5") }
     /** 两个箭头反向绕一圈：在两种无线方式之间换。 */
     val Swap by lazy {
         stroke(

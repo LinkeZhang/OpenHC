@@ -38,6 +38,8 @@ import io.github.gcbond.openhc.R
 import io.github.gcbond.openhc.connection.BluetoothAddressPolicy
 import io.github.gcbond.openhc.diagnostics.LogRecorder
 import io.github.gcbond.openhc.platform.bluetooth.RfcommListeners
+import io.github.gcbond.openhc.settings.AppSettings
+import io.github.gcbond.openhc.usb.UsbBluetooth
 import io.github.gcbond.openhc.wireless.PairedPhones
 
 /**
@@ -70,7 +72,11 @@ internal fun BluetoothSelfTestRow() {
                 val main = Handler(Looper.getMainLooper())
                 Thread({
                     val outcome = try {
-                        RfcommListeners.selfTest(app) to false
+                        if (AppSettings(app).externalBluetooth) {
+                            usbBluetoothSelfTest(app) to false
+                        } else {
+                            RfcommListeners.selfTest(app) to false
+                        }
                     } catch (e: Exception) {
                         app.getString(R.string.settings_bt_test_failed, e.javaClass.simpleName) to true
                     }
@@ -125,7 +131,14 @@ internal fun ReconnectPhoneRow(onReconnectPhone: (String) -> Unit) {
 @Composable
 private fun ReconnectPhoneDialog(onDial: (String) -> Unit, onClose: () -> Unit) {
     val context = LocalContext.current
-    val paired = remember { PairedPhones.list(context) }
+    val paired = remember {
+        if (AppSettings(context).externalBluetooth) {
+            // 外置 dongle 的配对关系存在我们自己的链路密钥表里，系统「已配对设备」里看不到。
+            UsbBluetooth.pairedAddresses(context).map { io.github.gcbond.openhc.wireless.PairedPhone(it, it) }
+        } else {
+            PairedPhones.list(context)
+        }
+    }
     var manual by remember { mutableStateOf("") }
     val normalized = BluetoothAddressPolicy.normalize(manual)
     val invalid = manual.isNotBlank() && normalized == null
@@ -266,6 +279,24 @@ private fun LogViewDialog(onClose: () -> Unit) {
             }
         }
     }
+}
+
+/** 外置 USB 蓝牙自检：直接读外置栈的运行状态。 */
+private fun usbBluetoothSelfTest(context: android.content.Context): String {
+    val sb = StringBuilder()
+    sb.append("状态：").append(UsbBluetooth.status)
+    UsbBluetooth.dongleText?.let { sb.append("\nDongle：").append(it) }
+    UsbBluetooth.bdAddress?.let { sb.append("\n本机地址：").append(it) }
+    UsbBluetooth.info?.let { info ->
+        sb.append("\nHCI：").append(info.hciVersion).append("（修订 ").append(info.hciRevision).append("）")
+        sb.append("，LMP：").append(info.lmpVersion)
+        sb.append("，厂商：").append(info.manufacturer)
+        sb.append("\nACL MTU：").append(info.aclMtu)
+        sb.append("（最多 ").append(info.aclMaxPackets).append(" 包）")
+    }
+    sb.append("\n就绪：").append(if (UsbBluetooth.isReady()) "是" else "否")
+    sb.append("\n已配对：").append(UsbBluetooth.pairedAddresses(context).size).append(" 台")
+    return sb.toString()
 }
 
 /** 日志窗口最多显示这么多字，再多滚起来就卡了。 */

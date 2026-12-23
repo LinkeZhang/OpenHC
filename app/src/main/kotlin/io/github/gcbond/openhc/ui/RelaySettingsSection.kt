@@ -20,7 +20,7 @@ import io.github.gcbond.openhc.settings.WirelessPreferences
  * 切换后要重新连接才生效。
  */
 @Composable
-internal fun RelayModeSetting() {
+internal fun RelayModeSetting(onModeChanged: () -> Unit = {}) {
     val context = LocalContext.current
     var mode by remember(context) { mutableStateOf(RelayPreferences(context).mode) }
     val modes = listOf(RelayPreferences.MODE_CAR, RelayPreferences.MODE_RELAY, RelayPreferences.MODE_RECEIVER)
@@ -40,5 +40,7 @@ internal fun RelayModeSetting() {
             WirelessPreferences(context).carHotspot = true
         }
         mode = modes[index]
+        // 改了 WirelessPreferences 之后通知外面重读，下面「无线方式」的选中态才会立即跟着变。
+        onModeChanged()
     }
 }

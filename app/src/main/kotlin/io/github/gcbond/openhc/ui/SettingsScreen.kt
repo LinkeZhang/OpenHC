@@ -149,6 +149,7 @@ internal fun SettingsScreen(
 private enum class SettingsCategory(val label: Int) {
     PICTURE(R.string.settings_group_picture),
     CONNECTION(R.string.settings_group_connection),
+    BLUETOOTH(R.string.settings_group_bluetooth),
     STARTUP(R.string.settings_boot_title),
     AUDIO(R.string.settings_audio),
     KEYS(R.string.settings_media_keys),
@@ -158,6 +159,7 @@ private enum class SettingsCategory(val label: Int) {
 private fun SettingsCategory.glyph(): ImageVector = when (this) {
     SettingsCategory.PICTURE -> Glyphs.Monitor
     SettingsCategory.CONNECTION -> Glyphs.Wifi
+    SettingsCategory.BLUETOOTH -> Glyphs.Bluetooth
     SettingsCategory.STARTUP -> Glyphs.Power
     SettingsCategory.AUDIO -> Glyphs.Speaker
     SettingsCategory.KEYS -> Glyphs.Wheel
@@ -178,18 +180,18 @@ private fun CategoryContent(
     when (category) {
         SettingsCategory.PICTURE -> PictureSettingsSection(settings, screen)
         SettingsCategory.CONNECTION -> SettingsGroup(stringResource(R.string.settings_group_connection)) {
-            RelayModeSetting()
-
-            WiredOnlySetting(wireless)
-            WiredModeSetting()
-            QuickConnectSetting(wireless)
+            // 顺序按车主使用频率排：运行模式 → 无线方式 → 有线连接方式 → 其他。
+            RelayModeSetting { wireless.refresh() }
             WirelessModeSetting(wireless)
-            BluetoothAddressSection(settings, systemBluetoothAddress, onReadCandidates)
-            BluetoothSelfTestRow()
-            ReconnectPhoneRow(onReconnectPhone)
-            LePairingSetting()
+            WiredModeSetting()
+            WiredOnlySetting(wireless)
+            QuickConnectSetting(wireless)
             UsbAutoConnectSettingsSection()
             RestoreWifiSetting()
+        }
+        // 蓝牙相关的都收在「蓝牙选项」里，由 BluetoothAdapterSection 按本机/外置分支展示。
+        SettingsCategory.BLUETOOTH -> SettingsGroup(stringResource(R.string.settings_group_bluetooth)) {
+            BluetoothAdapterSection(settings, systemBluetoothAddress, onReadCandidates, onReconnectPhone)
         }
         SettingsCategory.STARTUP ->
             BootStartSettingsSection(autoConnect = wireless.connectOnBluetooth && !wireless.wiredOnly) {

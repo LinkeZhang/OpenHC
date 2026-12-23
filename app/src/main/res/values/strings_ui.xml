@@ -34,6 +34,7 @@
     <!-- 设置页：分组名与分段选择里的短选项 -->
     <string name="settings_group_picture">画面</string>
     <string name="settings_group_connection">连接方式</string>
+    <string name="settings_group_bluetooth">蓝牙选项</string>
     <string name="settings_group_audio_debug">声音调试</string>
     <string name="settings_choice_auto">自动</string>
     <string name="settings_audio_codec_pcm_short">PCM</string>

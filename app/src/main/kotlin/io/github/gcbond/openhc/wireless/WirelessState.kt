@@ -84,6 +84,19 @@ sealed class WirelessNotice {
         override fun toString() = "BluetoothAddressMissing"
     }
 
+    /** 外置蓝牙开着，但 USB dongle 还没就绪：暂态，地址会自动来自 dongle，不用车主填。 */
+    object ExternalBluetoothStarting : WirelessNotice() {
+        override fun toString() = "ExternalBluetoothStarting"
+    }
+
+    /**
+     * 外置蓝牙的 dongle 起不来（比如 USB 接口被系统蓝牙服务占着）。
+     * 带上一句人话的原因，界面上能直接告诉车主怎么办，不用对着「没反应」猜。
+     */
+    data class ExternalBluetoothFailed(val reason: String) : WirelessNotice() {
+        override fun toString() = "ExternalBluetoothFailed($reason)"
+    }
+
     object BluetoothUnsupported : WirelessNotice() {
         override fun toString() = "BluetoothUnsupported"
     }
@@ -173,6 +186,9 @@ sealed class WirelessSignal {
 
     /** 自动回连没在等的原因变了（null = 没有要说明的）。 */
     data class AutoHoldChanged(val hold: AutoHold?) : WirelessSignal()
+
+    /** 空闲提示过期了（外置蓝牙后来就绪等）：清掉，界面回到正常空闲。 */
+    object NoticeCleared : WirelessSignal()
 
     /**
      * 权限已经补齐（从系统设置页回来时复查）。空闲时把还挂着的权限类提示清掉：
@@ -287,6 +303,8 @@ object WirelessReducer {
         is WirelessSignal.Beacon -> if (state.phase in ATTEMPT_PHASES) state.copy(beacon = signal.status) else state
 
         is WirelessSignal.AutoHoldChanged -> state.copy(autoHold = signal.hold)
+
+        WirelessSignal.NoticeCleared -> state.copy(notice = null)
 
         // 只清权限类的提示：连接失败、蓝牙没开之类的原因和权限无关，不能被这一下抹掉。
         WirelessSignal.PermissionsSatisfied -> when (state.notice) {

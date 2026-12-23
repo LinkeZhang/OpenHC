@@ -257,11 +257,15 @@ class WirelessReceiverSession internal constructor(
         phoneName: String,
         nowMillis: Long,
         rfcommChannel: Int? = null,
+        /** 第一次就按加密链路连（外挂 USB 蓝牙实测手机只认加密控制通道；系统蓝牙路径保持原行为）。 */
+        preferSecure: Boolean = false,
     ): List<WirelessOutput> {
         check(!started) { "start 只能调用一次" }
         require(phoneName.isNotBlank()) { "手机名不能为空" }
         val address = BluetoothAddress.format(BluetoothAddress.parse(phoneAddress))
         started = true
+        // 第一次就是加密链路时，标记成「已经用加密链路连过」，握手失败后不再重复加密重连。
+        secureRetried = preferSecure
         reconnect = ReconnectTarget(address, phoneName.toByteArray(Charsets.UTF_8))
         // 记住的通道号排在最前面，其余照旧从 30 往下；记过号说明这台车机按 SDP 连不可靠，直接按号连，省掉白试一轮 SDP。
         fillChannelQueue(rfcommChannel)
@@ -277,7 +281,7 @@ class WirelessReceiverSession internal constructor(
             out.add(
                 WirelessAction.ConnectRfcomm(
                     ep.id, WirelessChannel.BLUETOOTH_CONTROL, address, NearbySession.BLUETOOTH_SERVICE_UUID, remembered,
-                    secure = remembered != null,
+                    secure = preferSecure || remembered != null,
                 ),
             )
         }
@@ -368,7 +372,7 @@ class WirelessReceiverSession internal constructor(
                 // 控制通道的监听先不关：它一关，它占的 RFCOMM 通道号就空出来，接着开的认证子通道监听会分到同一个号。
                 // 手机和车机之间控制通道正占着这个号的连接，同一对设备同一个通道号不能再开第二条，手机连认证子通道必失败。
                 // 等认证子通道连上再一起关（监听本身只接受一条连接，开着也不会接第二部手机）。
-                val layer = layers.bluetoothNearby(initiator = false)
+                val layer = layers.bluetoothNearby(initiator = false, pinCode = pinCode)
                 nearby = layer
                 handleBluetooth(call(WirelessStep.BLUETOOTH) { layer.start(nowMillis) }, nowMillis, out)
             }
@@ -405,7 +409,7 @@ class WirelessReceiverSession internal constructor(
                     out,
                 )
                 out.add(WirelessEvent.PhoneBluetoothConnected(target.address))
-                val layer = layers.bluetoothNearby(initiator = true)
+                val layer = layers.bluetoothNearby(initiator = true, pinCode = pinCode)
                 nearby = layer
                 handleBluetooth(call(WirelessStep.BLUETOOTH) { layer.start(nowMillis) }, nowMillis, out)
             }
@@ -823,7 +827,7 @@ class WirelessReceiverSession internal constructor(
         control = ep
         diag(SessionLayer.SESSION, "车机拨通了手机，不再等扫码，按车机主动回连继续", out)
         out.add(WirelessEvent.PhoneBluetoothConnected(target.address))
-        val layer = layers.bluetoothNearby(initiator = true)
+        val layer = layers.bluetoothNearby(initiator = true, pinCode = pinCode)
         nearby = layer
         handleBluetooth(call(WirelessStep.BLUETOOTH) { layer.start(nowMillis) }, nowMillis, out)
     }
